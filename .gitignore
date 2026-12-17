@@ -6,3 +6,5 @@ imports/
 
 # Local Netlify folder
 .netlify
+test-artifacts/
+supabase/.temp/

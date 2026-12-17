@@ -5,7 +5,7 @@ const zlib = require("zlib");
 const root = __dirname;
 const dist = path.join(root, "dist");
 const sourceDir = path.join(root, "src");
-const staticFiles = ["index.html", "styles.css", "app-config.js", "app-config.example.js"];
+const staticFiles = ["index.html", "styles.css", "risk.css", "risk-engine.js", "risk-ui.js", "app-config.js", "app-config.example.js"];
 
 function patchAuthRedirect(source) {
   let patched = source;

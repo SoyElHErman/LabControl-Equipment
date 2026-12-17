@@ -53,6 +53,7 @@ const serviceTypes = [
   "Calibración",
   "Monitoreo",
   "Calificación",
+  "Verificación interna",
   NO_MAINTENANCE_SERVICE
 ];
 
@@ -108,6 +109,7 @@ const defaultEquipmentTypes = [
 const views = {
   dashboard: { label: "Dashboard", title: "Dashboard de laboratorio", icon: "layout" },
   equipos: { label: "Equipos", title: "Inventario de equipos", icon: "microscope" },
+  evaluaciones: { label: "Evaluaciones", title: "Riesgo y frecuencias", icon: "shield" },
   calendario: { label: "Agenda", title: "Agenda de vencimientos", icon: "calendar" },
   bitacora: { label: "Bitácora", title: "Bitácora de eventos", icon: "book" },
   costos: { label: "Costos", title: "Costos y presupuesto", icon: "wallet" },
@@ -269,6 +271,7 @@ function dueInfo(dateValue) {
 
 function annualizedCost(plan) {
   if (isMaintenanceExemptionService(plan?.type)) return 0;
+  if (plan.frequencyDays) return Number(plan.cost || 0) * (365 / plan.frequencyDays);
   const months = Number(plan.frequencyMonths || 12);
   if (!months) return 0;
   return Number(plan.cost || 0) * (12 / months);
@@ -814,6 +817,7 @@ function rowToPlan(row) {
   return {
     type: row.service_type,
     frequencyMonths: Number(row.frequency_months || 12),
+    frequencyDays: row.frequency_days ? Number(row.frequency_days) : null,
     nextDue: row.next_due || "",
     lastDone: row.last_done || "",
     cost: Number(row.cost || 0),
@@ -890,6 +894,8 @@ function planToRow(equipmentId, plan) {
     equipment_id: equipmentId,
     service_type: plan.type,
     frequency_months: Number(plan.frequencyMonths || 12),
+    frequency_days: plan.frequencyDays || null,
+    is_suspended: false,
     next_due: plan.nextDue || null,
     last_done: plan.lastDone || null,
     cost: Number(plan.cost || 0),
@@ -995,7 +1001,7 @@ async function loadRemoteState() {
   }
 
   const canSeeInvites = currentProfile.access_level === "admin";
-  const [profiles, invites, equipmentRows, planRows, eventRows, typeRows, eventTypeRows, budgetRows] = await Promise.all([
+  const [profiles, invites, equipmentRows, planRows, eventRows, typeRows, eventTypeRows, budgetRows, riskData] = await Promise.all([
     supabaseClient.from("profiles").select("id,email,name,initials,job_role,area,access_level,is_active").order("name"),
     canSeeInvites
       ? supabaseClient.from("app_user_invites").select("id,email,name,initials,job_role,area,access_level,status").neq("status", "accepted").order("created_at", { ascending: false })
@@ -1005,7 +1011,8 @@ async function loadRemoteState() {
     supabaseClient.from("equipment_events").select("*").order("event_date", { ascending: false }),
     supabaseClient.from("equipment_type_catalog").select("name").eq("is_active", true).order("sort_order").order("name"),
     supabaseClient.from("event_type_catalog").select("name").eq("is_active", true).order("sort_order").order("name"),
-    supabaseClient.from("labcontrol_budgets").select("budget_year,annual_budget,currency,allocation_method,notes").order("budget_year", { ascending: false })
+    supabaseClient.from("labcontrol_budgets").select("budget_year,annual_budget,currency,allocation_method,notes").order("budget_year", { ascending: false }),
+    loadRiskRows()
   ]);
 
   const profileData = requireSupabaseResponse(profiles);
@@ -1023,19 +1030,7 @@ async function loadRemoteState() {
     || budgets[0]
     || normalizeBudgetSettings({ year: requestedBudgetYear });
 
-  if (!equipmentData.length && currentProfile.access_level === "admin") {
-    await seedRemoteDemoData();
-    const refreshed = await Promise.all([
-      supabaseClient.from("equipments").select("*").order("asset_tag"),
-      supabaseClient.from("service_plans").select("*").order("next_due"),
-      supabaseClient.from("equipment_events").select("*").order("event_date", { ascending: false })
-    ]);
-    equipmentData = requireSupabaseResponse(refreshed[0]);
-    planData = requireSupabaseResponse(refreshed[1]);
-    eventData = requireSupabaseResponse(refreshed[2]);
-  }
-
-  const plansByEquipment = groupBy(planData.map(rowToPlanWithEquipment), (item) => item.equipmentId);
+  const plansByEquipment = groupBy(planData.filter((row) => !row.is_suspended).map(rowToPlanWithEquipment), (item) => item.equipmentId);
   let equipments = equipmentData.map((equipment) => {
     const plans = (plansByEquipment[equipment.id] || []).map(({ equipmentId, ...plan }) => plan);
     return rowToEquipment(equipment, plans);
@@ -1054,6 +1049,8 @@ async function loadRemoteState() {
     eventTypes: eventTypeData.map((item) => item.name),
     equipments,
     events: eventData.map(rowToEvent),
+    riskAssessments: riskData.rows,
+    riskError: riskData.error,
     ui: storedUi.ui || storedUi
   });
 }
@@ -1438,6 +1435,14 @@ function addMonthsPreservingDay(date, months) {
 }
 
 function planOccurrencesForYear(plan, year) {
+  if (plan.frequencyDays) {
+    const due = parseLocalDate(plan.nextDue);
+    if (!due) return 0;
+    const start = Date.UTC(Number(year), 0, 1) / MS_PER_DAY;
+    const end = Date.UTC(Number(year) + 1, 0, 1) / MS_PER_DAY;
+    const anchor = Date.UTC(due.getFullYear(), due.getMonth(), due.getDate()) / MS_PER_DAY;
+    return Math.max(0, Math.ceil((end - anchor) / plan.frequencyDays) - Math.ceil((start - anchor) / plan.frequencyDays));
+  }
   const frequency = Math.max(1, Number(plan.frequencyMonths || 12));
   let due = parseLocalDate(plan.nextDue);
   if (!due) return 0;
@@ -1770,7 +1775,23 @@ function getSoonestPlan(equipment) {
 }
 
 function equipmentFrequencyValues(equipment) {
-  return uniqueCatalogValues((equipment.plans || []).map((plan) => isMaintenanceExemptionService(plan.type) ? "Mantención no requerida" : formatFrequency(plan.frequencyMonths)));
+  return uniqueCatalogValues((equipment.plans || []).map((plan) => isMaintenanceExemptionService(plan.type) ? "Mantención no requerida" : planFrequencyLabel(plan)));
+}
+
+function planFrequencyLabel(plan) {
+  return isMaintenanceExemptionService(plan.type) ? "No requiere" : plan.frequencyDays
+    ? window.LabRisk.intervalLabel(plan.frequencyDays, "days") : formatFrequency(plan.frequencyMonths);
+}
+
+function advancePlanDate(date, plan) {
+  if (!plan.frequencyDays) return addMonthsPreservingDay(date, plan.frequencyMonths || 12);
+  const next = new Date(date); next.setDate(next.getDate() + plan.frequencyDays); return next;
+}
+
+function planFrequencyOptions(plan) {
+  const value = plan.frequencyDays ? `d:${plan.frequencyDays}` : String(plan.frequencyMonths || 12);
+  const options = [...new Set(["d:1", "d:7", "d:14", "d:30", "1", "3", "6", "12", "24", "36", value])];
+  return renderOptions(options, value, (item) => item.startsWith("d:") ? window.LabRisk.intervalLabel(Number(item.slice(2)), "days") : formatFrequency(item));
 }
 
 function equipmentFrequencyOptions() {
@@ -1937,6 +1958,7 @@ function renderApp() {
   const renderers = {
     dashboard: renderDashboard,
     equipos: renderEquipos,
+    evaluaciones: renderEvaluaciones,
     calendario: renderCalendario,
     bitacora: renderBitacora,
     costos: renderCostos,
@@ -2003,13 +2025,14 @@ function renderDashboard(options = {}) {
       ${dashboardSection(
         "kpis",
         "Indicadores ejecutivos",
-        "Arrastra cada tarjeta para definir el orden de lectura del dashboard.",
+        "Estado operacional, cumplimiento y prioridades de la flota.",
         "layout",
         `<div class="kpi-grid executive-kpis" data-kpi-grid>
           ${renderDashboardKpis(metrics)}
         </div>`,
         "kpi-section"
       )}
+      ${dashboardSection("riskEvaluations", "Evaluación de frecuencias", "Cobertura de evaluación y diferencias respecto del plan vigente.", "shield", renderRiskOverview(context.equipments))}
       ${dashboardSection(
         "fleetControl",
         "Control de la flota activa",
@@ -2997,7 +3020,7 @@ function getFilteredEquipments() {
 function equipmentSortValue(equipment, key) {
   const nextPlan = getSoonestPlan(equipment);
   if (key === "frequency") {
-    const frequencies = (equipment.plans || []).filter((plan) => !isMaintenanceExemptionService(plan.type)).map((plan) => Number(plan.frequencyMonths || Infinity));
+    const frequencies = (equipment.plans || []).filter((plan) => !isMaintenanceExemptionService(plan.type)).map((plan) => plan.frequencyDays || Number(plan.frequencyMonths || Infinity) * 365 / 12);
     return frequencies.length ? Math.min(...frequencies) : Infinity;
   }
   if (key === "nextDue") return nextPlan?.nextDue ? parseLocalDate(nextPlan.nextDue).getTime() : Infinity;
@@ -3179,7 +3202,7 @@ function renderEquipmentDetail(equipment) {
                 <div class="plan-item">
                   <div>
                     <div class="item-title"><span>${escapeHtml(plan.type)}</span><span class="badge ${info.tone}">${escapeHtml(info.label)}</span></div>
-                    <div class="item-meta">${exempt ? `Sin frecuencia · Sin costo${plan.contract ? ` · ${escapeHtml(plan.contract)}` : ""}` : `${formatFrequency(plan.frequencyMonths)} · ${escapeHtml(plan.provider)} · ${formatMoney(plan.cost)}`}</div>
+                    <div class="item-meta">${exempt ? `Sin frecuencia · Sin costo${plan.contract ? ` · ${escapeHtml(plan.contract)}` : ""}` : `${planFrequencyLabel(plan)} · ${escapeHtml(plan.provider)} · ${formatMoney(plan.cost)}`}</div>
                     ${!isActiveEquipment(equipment) ? `<div class="item-meta"><span class="badge neutral">Fuera de agenda activa</span></div>` : ""}
                   </div>
                   <div class="plan-actions">
@@ -3203,6 +3226,7 @@ function renderEquipmentDetail(equipment) {
           </div>
         </section>
 
+        ${renderRiskFicha(equipment)}
         ${renderEquipmentMaintenanceHistory(equipment)}
       </div>
       <div class="modal-footer">
@@ -4009,7 +4033,7 @@ function openProviderModal(name) {
           ${dashboardBar("Costos informados · 15%", metric.costTraceability || 0, 100, (value) => metric.costTraceability === null ? "Sin info" : `${value}%`, thresholdTone(metric.costTraceability, 90, 70))}
         </div>
         <section><div class="section-title"><div><h3>Equipos administrados</h3><p>Incluye proveedor principal, planes o eventos asociados.</p></div></div><div class="table-wrap"><table><thead><tr><th>Equipo</th><th>Estado</th><th>Autorización</th><th>Área</th><th>Responsable</th><th>Acción</th></tr></thead><tbody>${metric.equipments.map((equipment) => `<tr><td><div class="row-title">${escapeHtml(equipment.name)}</div><span class="row-sub">${escapeHtml(equipment.assetTag)}</span></td><td>${statusBadge(equipment.status)}</td><td><span class="badge ${maintenanceAuthorization(equipment).tone}">${escapeHtml(maintenanceAuthorization(equipment).label)}</span></td><td>${escapeHtml(equipment.location || "Sin área")}</td><td>${escapeHtml(equipment.owner || "Sin responsable")}</td><td><button class="table-action secondary" type="button" data-action="select-equipment" data-id="${escapeHtml(equipment.id)}">${icon("eye")}</button></td></tr>`).join("") || `<tr><td colspan="6">${emptyState("Sin equipos asociados.")}</td></tr>`}</tbody></table></div></section>
-        <section><div class="section-title"><div><h3>Servicios y contratos</h3><p>Próximas fechas, frecuencias y referencias contractuales.</p></div></div><div class="table-wrap"><table><thead><tr><th>Equipo</th><th>Servicio</th><th>Frecuencia</th><th>Próxima fecha</th><th>Estado</th><th>Contrato</th><th class="right">Costo</th></tr></thead><tbody>${metric.plans.map(({ equipment, plan }) => { const due = dueInfo(plan.nextDue); return `<tr><td>${escapeHtml(equipment.assetTag)}</td><td>${escapeHtml(plan.type)}</td><td>${formatFrequency(plan.frequencyMonths)}</td><td>${formatDate(plan.nextDue)}</td><td><span class="badge ${isActiveEquipment(equipment) ? due.tone : "neutral"}">${isActiveEquipment(equipment) ? escapeHtml(due.label) : "Fuera de agenda"}</span></td><td>${escapeHtml(plan.contract || "Sin referencia")}</td><td class="right">${formatMoney(plan.cost)}</td></tr>`; }).join("") || `<tr><td colspan="7">${emptyState("Sin planes asociados.")}</td></tr>`}</tbody></table></div></section>
+        <section><div class="section-title"><div><h3>Servicios y contratos</h3><p>Próximas fechas, frecuencias y referencias contractuales.</p></div></div><div class="table-wrap"><table><thead><tr><th>Equipo</th><th>Servicio</th><th>Frecuencia</th><th>Próxima fecha</th><th>Estado</th><th>Contrato</th><th class="right">Costo</th></tr></thead><tbody>${metric.plans.map(({ equipment, plan }) => { const due = dueInfo(plan.nextDue); return `<tr><td>${escapeHtml(equipment.assetTag)}</td><td>${escapeHtml(plan.type)}</td><td>${planFrequencyLabel(plan)}</td><td>${formatDate(plan.nextDue)}</td><td><span class="badge ${isActiveEquipment(equipment) ? due.tone : "neutral"}">${isActiveEquipment(equipment) ? escapeHtml(due.label) : "Fuera de agenda"}</span></td><td>${escapeHtml(plan.contract || "Sin referencia")}</td><td class="right">${formatMoney(plan.cost)}</td></tr>`; }).join("") || `<tr><td colspan="7">${emptyState("Sin planes asociados.")}</td></tr>`}</tbody></table></div></section>
       </div>
       <div class="modal-footer"><span class="item-meta">Evaluación calculada con datos disponibles en Supabase.</span><button class="action-button secondary" type="button" data-action="close-modal">Cerrar</button></div>
     </div>
@@ -4472,7 +4496,7 @@ function syncEventPlanForm(form, changedField = "") {
     const executed = parseLocalDate(date.value);
     nextDue.value = form.dataset.id && !isPlannedTask(state.events.find((item) => item.id === form.dataset.id)) && plan.nextDue > date.value && changedField !== "date"
       ? plan.nextDue
-      : executed ? dateKey(addMonthsPreservingDay(executed, plan.frequencyMonths)) : "";
+      : executed ? dateKey(advancePlanDate(executed, plan)) : "";
   }
 }
 
@@ -4500,7 +4524,7 @@ function openPlanModal(equipmentId, planType = "") {
           ${selectField("Tipo de servicio", "type", serviceCatalog([draft.type]), draft.type)}
           <div class="control">
             <label for="frequencyMonths">Frecuencia</label>
-            <select id="frequencyMonths" name="frequencyMonths" required>${renderOptions(["1", "3", "6", "12", "24", "36"], String(draft.frequencyMonths), formatFrequency)}</select>
+            <select id="frequencyMonths" name="frequencyMonths" required>${planFrequencyOptions(draft)}</select>
           </div>
           ${field("Vencimiento de referencia", "nextDue", draft.nextDue, "date", true)}
           ${field("Última ejecución de referencia", "lastDone", draft.lastDone || "", "date", false)}
@@ -4670,7 +4694,7 @@ function renderPlanFormRow(plan, index, fallbackProvider = "") {
       </div>
       <div class="inline-field">
         <label>Frecuencia</label>
-        <select name="plan_${escapeHtml(index)}_frequency">${renderOptions(["1", "3", "6", "12", "24", "36"], String(draft.frequencyMonths), formatFrequency)}</select>
+        <select name="plan_${escapeHtml(index)}_frequency">${planFrequencyOptions(draft)}</select>
       </div>
       <div class="inline-field">
         <label>Próximo vencimiento</label>
@@ -4843,7 +4867,8 @@ async function saveEquipmentForm(form) {
     const exempt = isMaintenanceExemptionService(type);
     plans.push({
       type,
-      frequencyMonths: exempt ? 12 : Number(data[`plan_${index}_frequency`] || 12),
+      frequencyMonths: exempt || String(data[`plan_${index}_frequency`]).startsWith("d:") ? 12 : Number(data[`plan_${index}_frequency`] || 12),
+      frequencyDays: !exempt && String(data[`plan_${index}_frequency`]).startsWith("d:") ? Number(data[`plan_${index}_frequency`].slice(2)) : null,
       nextDue: exempt ? "" : data[`plan_${index}_nextDue`],
       lastDone: exempt ? "" : data[`plan_${index}_lastDone`] || previousPlan?.lastDone || "",
       cost: exempt ? 0 : Number(data[`plan_${index}_cost`] || 0),
@@ -4891,9 +4916,9 @@ async function saveEquipmentForm(form) {
       const equipmentRow = equipmentToRow(equipment);
       if (!previous) equipmentRow.created_by = authSession?.user?.id || null;
       requireSupabaseResponse(await supabaseClient.from("equipments").upsert(equipmentRow, { onConflict: "id" }));
-      requireSupabaseResponse(await supabaseClient.from("service_plans").delete().eq("equipment_id", id));
+      requireSupabaseResponse(await supabaseClient.from("service_plans").delete().eq("equipment_id", id).eq("is_suspended", false));
       if (plans.length) {
-        requireSupabaseResponse(await supabaseClient.from("service_plans").insert(plans.map((plan) => planToRow(id, plan))));
+        requireSupabaseResponse(await supabaseClient.from("service_plans").upsert(plans.map((plan) => planToRow(id, plan)), { onConflict: "equipment_id,service_type" }));
       }
 
       if (!previous) {
@@ -5159,7 +5184,8 @@ async function savePlanForm(form) {
     !confirm(`El equipo ya tiene servicios para el ${formatDate(data.nextDue)}: ${conflicts.map((plan) => plan.type).join(", ")}. ¿Guardar igualmente?`)) return;
   const plan = {
     type,
-    frequencyMonths: exempt ? 12 : Number(data.frequencyMonths || 12),
+    frequencyMonths: exempt || String(data.frequencyMonths).startsWith("d:") ? 12 : Number(data.frequencyMonths || 12),
+    frequencyDays: !exempt && String(data.frequencyMonths).startsWith("d:") ? Number(data.frequencyMonths.slice(2)) : null,
     nextDue: exempt ? "" : data.nextDue,
     lastDone: exempt ? "" : data.lastDone || "",
     cost: exempt ? 0 : Number(data.cost || 0),
@@ -5724,8 +5750,9 @@ function exportEquipmentsXlsx() {
     "Equipo": equipment.name || "",
     "Estado": equipment.status || "",
     "Servicio": plan.type || "",
-    "Frecuencia (meses)": isMaintenanceExemptionService(plan.type) ? "" : Number(plan.frequencyMonths || 0),
-    "Frecuencia": isMaintenanceExemptionService(plan.type) ? "No aplica" : formatFrequency(plan.frequencyMonths),
+    "Frecuencia (meses)": isMaintenanceExemptionService(plan.type) || plan.frequencyDays ? "" : Number(plan.frequencyMonths || 0),
+    "Frecuencia (días)": plan.frequencyDays || "",
+    "Frecuencia": planFrequencyLabel(plan),
     "Última ejecución": plan.lastDone || "",
     "Próximo vencimiento": isMaintenanceExemptionService(plan.type) ? "" : plan.nextDue || "",
     "Estado del plazo": isMaintenanceExemptionService(plan.type) ? "Exención vigente" : dueInfo(plan.nextDue).label,
@@ -5915,8 +5942,8 @@ function exportCostsCsv() {
         allocation?.forecast ?? "",
         allocation?.actual ?? "",
         plan.type,
-        isMaintenanceExemptionService(plan.type) ? "" : plan.frequencyMonths,
-        isMaintenanceExemptionService(plan.type) ? "No aplica" : formatFrequency(plan.frequencyMonths),
+        isMaintenanceExemptionService(plan.type) || plan.frequencyDays ? "" : plan.frequencyMonths,
+        planFrequencyLabel(plan),
         isMaintenanceExemptionService(plan.type) ? "No aplica" : plan.nextDue,
         isMaintenanceExemptionService(plan.type) ? 0 : plan.cost,
         annualizedCost(plan),
