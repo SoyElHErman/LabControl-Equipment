@@ -55,3 +55,33 @@ test('Answers outside the questionnaire domain are incomplete', () => {
     assert.equal(Risk.calculate('maintenance', data).complete, false);
   }
 });
+test('All verification recommendations require a check before each use', () => {
+  for (let level = 1; level <= 5; level++) {
+    const result = Risk.calculate('verification', input(level));
+    assert.equal(result.beforeEachUse, true);
+    assert.match(result.label, /Antes de cada uso/);
+    assert.ok(result.value === null || result.value <= 7);
+  }
+  const result = Risk.calculate('verification', input());
+  assert.equal(result.mode, 'before_use');
+  assert.equal(result.value, null);
+});
+test('Weekly requirement adds to the mandatory pre-use check, not replaces it', () => {
+  const result = Risk.calculate('verification', { ...input(), additionalCheck: 'weekly' });
+  assert.equal(result.mode, 'periodic');
+  assert.equal(result.value, 7);
+  assert.equal(result.beforeEachUse, true);
+  assert.match(result.label, /semanal adicional/);
+});
+test('Verification cannot be exempted, even for a low-risk backup', () => {
+  const result = Risk.calculate('verification', { ...input(), applicable: 'no', exemptionEvidence: 'Backup' });
+  assert.equal(result.approvable, false);
+  assert.equal(result.beforeEachUse, true);
+});
+test('Historical HG-RISK-1 results keep their original meaning', () => {
+  const previous = Risk.calculate('verification', input(), 'HG-RISK-1');
+  assert.equal(previous.value, 30);
+  assert.equal(previous.version, 'HG-RISK-1');
+  assert.equal(previous.beforeEachUse, undefined);
+  assert.equal(Risk.calculate('verification', input()).value, null);
+});

@@ -34,8 +34,14 @@ function browserFixture({ role = 'editor', count = 2, riskError = false }) {
         return query;
       },
       async rpc(name, params) {
+        if (name === 'submit_equipment_risk_batch') {
+          const batch = crypto.randomUUID();
+          const rows = params.p_disciplines.map((part) => ({ id: crypto.randomUUID(), equipment_id: params.p_equipment_id, kind: part.kind, input: { ...part.input, answers: params.p_answers, context: params.p_context }, result: window.LabRisk.calculate(part.kind, part.input), policy_version: window.LabRisk.version, plan_type: part.plan_type, batch_id: batch, status: 'submitted', created_by: profile.id, created_at: new Date().toISOString() }));
+          tables.equipment_risk_assessments.unshift(...rows);
+          return { data: batch, error: null };
+        }
         const row = tables.equipment_risk_assessments.find((item) => item.id === params.p_id);
-        row.status = 'approved'; row.review_due = params.p_review_due; row.approved_by = profile.id;
+        row.status = 'approved'; row.review_due = params.p_review_due; row.approved_by = profile.id; row.approved_at = new Date().toISOString();
         row.decision = { value: params.p_value, unit: row.result.unit, mode: row.result.mode, reason: params.p_reason };
         return { data: row.id, error: null };
       }, storage: { from() { return {}; } }
@@ -81,20 +87,37 @@ test('Risk workflow and responsive workspace preserve existing views', { timeout
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.locator('#riskTableBody [data-kind="maintenance"]').first().click();
     for (const name of ['use','redundancy','impact','wear','history','detection','environment','tolerance','changes']) await page.locator('[data-risk-form] select[name="' + name + '"]').selectOption(name === 'history' ? '2' : '3');
-    await page.locator('[name="requirement"]').selectOption('none');
-    await page.locator('[name="evidence"]').fill('Evaluación funcional con información de uso documentada.');
-    await page.locator('#riskLiveResult').getByText('/100').waitFor();
+    assert.equal(await page.locator('[data-risk-form] select[name="use"]').count(), 1);
+    for (const kind of ['maintenance','verification','calibration','qualification']) {
+      const details = page.locator('.risk-scope').filter({ has: page.locator('[name="' + kind + '_requirement"]') });
+      await details.evaluate((element) => { element.open = true; });
+      await page.locator('[name="' + kind + '_requirement"]').selectOption('none');
+    }
+    await page.locator('[name="context"]').fill('Evaluación funcional con información de uso documentada.');
+    assert.equal(await page.locator('#riskLiveResult [data-risk-result]').count(), 4);
+    await page.locator('#riskLiveResult').getByText('/100').first().waitFor();
     await page.screenshot({ path: path.join(artifacts, 'assessment-form-desktop.png') });
     await page.setViewportSize({ width: 390, height: 1000 });
     await page.screenshot({ path: path.join(artifacts, 'assessment-form-mobile.png') });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
     await page.locator('[data-risk-form] [type="submit"]').click();
     await page.getByRole('button', { name: 'Revisar / aprobar', exact: true }).first().waitFor();
-    assert.equal(await page.evaluate(() => window.__riskFixture.equipment_risk_assessments.length), 1);
+    assert.equal(await page.evaluate(() => window.__riskFixture.equipment_risk_assessments.length), 4);
     await page.getByRole('button', { name: 'Revisar / aprobar', exact: true }).first().click();
     await page.locator('[name="reason"]').fill('Se confirma el uso y se aprueba el intervalo propuesto.');
     await page.locator('[data-risk-review] [type="submit"]').click();
-    await page.getByText('Aprobada', { exact: true }).waitFor();
+    await page.locator('.risk-history-row strong').filter({ hasText: 'Aprobada' }).waitFor();
+    await page.locator('#modalRoot [data-action="close-modal"]').first().click();
+    await page.evaluate(async () => {
+      const base = window.__riskFixture.equipment_risk_assessments[0];
+      for (const [kind, use] of [['maintenance', 1], ['calibration', 5]]) {
+        window.__riskFixture.equipment_risk_assessments.unshift({ ...base, id: crypto.randomUUID(), equipment_id: 'fixture-1', kind, policy_version: 'HG-RISK-1', batch_id: null, status: 'submitted', input: { ...base.input, answers: { ...base.input.answers, use } } });
+      }
+      await refreshRemoteState();
+    });
+    await page.locator('#riskTableBody tr').nth(1).locator('[data-kind="maintenance"]').click();
+    assert.equal(await page.locator('[data-risk-form] select[name="use"]').inputValue(), '');
+    await page.getByText('Hay respuestas previas diferentes', { exact: false }).waitFor();
     await page.locator('#modalRoot [data-action="close-modal"]').first().click();
     for (const view of ['equipos','calendario','bitacora','costos','proveedores','usuarios','configuracion','dashboard']) {
       await page.locator('.nav-item[data-view="' + view + '"]').click();

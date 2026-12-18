@@ -1,10 +1,10 @@
 /* Internal decision policy, not a normative interval table. */
 (function (root) {
   'use strict';
-  const version = 'HG-RISK-1';
+  const version = 'HG-RISK-2';
   const kinds = {
     maintenance: { label: 'Mantenimiento preventivo', service: 'Mantenimiento proveedor', unit: 'months', bands: [24, 12, 6, 3] },
-    verification: { label: 'Verificación', service: 'Verificación interna', unit: 'days', bands: [30, 7, 1, 1] },
+    verification: { label: 'Verificación', service: 'Verificación interna', unit: 'days', bands: [null, 7, 7, 1] },
     calibration: { label: 'Calibración', service: 'Calibración', unit: 'months', bands: [24, 12, 6, 3] },
     qualification: { label: 'Calificación', service: 'Calificación', unit: 'months', bands: [36, 24, 12, 6] }
   };
@@ -24,7 +24,7 @@
     { label: 'OMS · mantenimiento y calibración por equipo', url: 'https://extranet.who.int/lqsi/content/decide-method-maintenance-and-calibration-each-piece-equipment' },
     { label: 'OMS · recalificación después de cambios y revisión histórica', url: 'https://iris.who.int/bitstream/handle/10665/43443/WHO_TRS_937_eng.pdf' }
   ];
-  function calculate(kind, input) {
+  function calculateV1(kind, input) {
     const config = kinds[kind];
     if (!config) throw new Error('Disciplina desconocida');
     const answers = input.answers || {};
@@ -58,14 +58,48 @@
     if (answers.history === 1 && !String(input.historyRef || '').trim()) blockers.push('Referenciar los dos ciclos conformes declarados.');
     if (kind === 'qualification') reasons.push('Reevaluar tras cambios, reparación mayor, traslado o pérdida de desempeño, además del intervalo periódico.');
     if (kind === 'verification') reasons.push('La verificación no sustituye la calibración. Aplicar controles antes de uso cuando el método lo requiera.');
-    return { complete: true, approvable: !blockers.length, score, band, risk: ['Bajo', 'Moderado', 'Alto', 'Muy alto'][band], value, unit: config.unit, mode, reasons, blockers, contributions, version,
-      label: mode === 'none' ? 'No aplica · justificado' : intervalLabel(value, config.unit) };
+    return { complete: true, approvable: !blockers.length, score, band, risk: ['Bajo', 'Moderado', 'Alto', 'Muy alto'][band], value, unit: config.unit, mode, reasons, blockers, contributions,
+      version: 'HG-RISK-1', label: mode === 'none' ? 'No aplica · justificado' : intervalLabel(value, config.unit) };
+  }
+  function calculate(kind, input, policyVersion = version) {
+    const result = calculateV1(kind, input);
+    if (policyVersion === 'HG-RISK-1') {
+      if (kind === 'verification' && result.complete) {
+        const value = [30, 7, 1, 1][result.band];
+        result.value = input.requirement === 'required' && Number(input.maxInterval) > 0 ? Math.min(value, Number(input.maxInterval)) : value;
+        if (input.answers.impact >= 4) result.value = Math.min(result.value, 1);
+        if (result.mode === 'none') result.value = null;
+        result.label = result.mode === 'none' ? 'No aplica · justificado' : intervalLabel(result.value, 'days');
+      }
+      return result;
+    }
+    result.version = version;
+    if (kind !== 'verification') return result;
+    result.beforeEachUse = true;
+    if (!result.complete) { result.label = 'Antes de cada uso · control adicional pendiente de evaluar'; return result; }
+    let value = kinds.verification.bands[result.band];
+    if (input.answers.impact >= 4) value = 1;
+    if (input.additionalCheck === 'weekly') value = Math.min(value || 7, 7);
+    if (input.requirement === 'required' && Number.isInteger(Number(input.maxInterval)) && Number(input.maxInterval) > 0) value = Math.min(value || 7, Number(input.maxInterval), 7);
+    result.value = value;
+    result.mode = value === null ? 'before_use' : 'periodic';
+    result.blockers = result.blockers.filter((text) => !text.includes('no aplicabilidad') && !text.includes('riesgo / función'));
+    if (input.applicable !== 'yes') result.blockers.push('Todos los equipos requieren verificación antes de cada uso; no admite exención.');
+    result.approvable = result.blockers.length === 0;
+    result.reasons = ['Regla interna del laboratorio: verificar todos los equipos antes de cada uso.', 'El control periódico es adicional: nunca sustituye el control previo al uso.', 'Documentar el procedimiento, criterio de aceptación y resultado. La verificación no sustituye la calibración.'];
+    if (input.additionalCheck === 'weekly') result.reasons.push('El procedimiento exige control semanal adicional.');
+    result.label = resultLabel(result);
+    return result;
+  }
+  function resultLabel(result) {
+    if (result.beforeEachUse || result.mode === 'before_use') return 'Antes de cada uso' + (result.mode === 'periodic' && result.value ? ' + ' + intervalLabel(result.value, 'days').toLowerCase() + ' adicional' : '');
+    return result.mode === 'none' ? 'No aplica · justificado' : intervalLabel(result.value, result.unit);
   }
   function intervalLabel(value, unit) {
     if (unit === 'days') return ({ 1: 'Diaria / día de uso', 7: 'Semanal', 30: 'Mensual (30 días)' })[value] || 'Cada ' + value + ' días';
     return ({ 3: 'Trimestral', 6: 'Semestral', 12: 'Anual', 24: 'Bienal (cada 2 años)', 36: 'Cada 3 años' })[value] || 'Cada ' + value + ' meses';
   }
-  const api = { version, kinds, questions, sourceLinks, calculate, intervalLabel };
+  const api = { version, kinds, questions, sourceLinks, calculate, intervalLabel, resultLabel };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LabRisk = api;
 })(typeof window !== 'undefined' ? window : globalThis);

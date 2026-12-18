@@ -32,24 +32,50 @@ Publica esta carpeta como sitio estático. El archivo `netlify.toml` ya define e
 
 ## Evaluación de Frecuencias
 
-La sección **Evaluaciones** muestra todos los equipos y cuatro disciplinas independientes:
+La sección **Evaluaciones** muestra todos los equipos y cuatro disciplinas:
 mantenimiento preventivo, verificación, calibración y calificación. Los equipos sin respuestas
 aparecen como pendientes; no se infieren respuestas desde la frecuencia existente.
 
-1. Abrir una evaluación desde la sección o desde la ficha del equipo.
-2. Responder los nueve criterios, confirmar aplicabilidad y requisitos, y documentar evidencia.
-3. Guardar una revisión inmutable. Se pueden registrar evaluaciones con evidencia pendiente,
+1. Abrir la evaluación integral desde la sección o desde la ficha del equipo.
+2. Responder los nueve criterios comunes una sola vez. Confirmar requisitos y evidencia específicos
+   para cada disciplina; las cuatro recomendaciones se recalculan juntas.
+3. Guardar cuatro resultados de una revisión integral en una única transacción. Se pueden registrar evaluaciones con evidencia pendiente,
    pero no aprobarlas hasta resolverla.
 4. Administradores y editores pueden aprobar un intervalo igual o menor que el recomendado,
    indicar fundamento y fecha de revisión y, opcionalmente, aplicarlo al plan maestro.
 5. La aplicación se realiza en una transacción. Si el plan cambió desde la evaluación, se requiere
    una nueva revisión. Las tareas ya agendadas no se reprograman; los eventos históricos no cambian.
 
-### Política HG-RISK-1
+### Política HG-RISK-2 (Vigente)
+
+La condición de uso se responde una vez por equipo. `submit_equipment_risk_batch` impone las mismas
+respuestas a los cuatro resultados, registra un `batch_id` y guarda todo o nada. Los resultados
+se aprueban por disciplina porque los requisitos y certificados no son intercambiables.
+
+**Verificación obligatoria de todos los equipos antes de cada uso** es una regla interna del
+laboratorio, no una periodicidad universal atribuida a ISO 17025. Nunca puede eximirse. La matriz
+recomienda controles adicionales: ninguno por calendario con riesgo bajo, semanal con riesgo
+moderado/alto, diario con riesgo muy alto o impacto alto. Un requisito semanal explícito agrega
+ese control incluso con riesgo bajo; un requisito más estricto prevalece.
+
+`before_each_use` representa un control por uso, no una visita anual ni un plazo de un día.
+Un plan exclusivamente por uso no tiene `next_due`, no genera vencimientos artificiales y no
+proyecta un número de ejecuciones/costo sin información de uso. Los planes con control adicional
+conservan tanto el control por uso como su intervalo de calendario.
+
+Los registros HG-RISK-1 no se modifican y mantienen su cálculo histórico. Para revisar una
+verificación antigua se exige la nueva política. Al recuperar respuestas anteriores contradictorias,
+el criterio queda vacío para revisión humana. No se selecciona una respuesta arbitrariamente.
+
+Migración: `20261218145030_unified_equipment_assessment.sql`. Prueba transaccional adicional:
+`tests/unified-risk-database.sql`. La migración no cambia frecuencias, fechas ni evaluaciones previas.
+
+### Política Inicial y Motor
 
 `risk-engine.js` contiene el cálculo puro y las referencias; `risk-ui.js`, presentación y acceso
 al módulo; `risk.css`, el diseño del espacio de trabajo. El servidor recalcula con
 `calculate_equipment_risk`; no confía en el resultado enviado desde el navegador.
+El motor histórico permanece en `calculate_equipment_risk_v1`.
 
 La fórmula es `100 * sum((nivel - 1) * peso) / sum(4 * peso)`, redondeada al entero más próximo.
 Los pesos por disciplina están visibles en el desglose del resultado. Los cortes de riesgo son
