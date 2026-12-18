@@ -99,7 +99,43 @@
     if (unit === 'days') return ({ 1: 'Diaria / día de uso', 7: 'Semanal', 30: 'Mensual (30 días)' })[value] || 'Cada ' + value + ' días';
     return ({ 3: 'Trimestral', 6: 'Semestral', 12: 'Anual', 24: 'Bienal (cada 2 años)', 36: 'Cada 3 años' })[value] || 'Cada ' + value + ' meses';
   }
-  const api = { version, kinds, questions, sourceLinks, calculate, intervalLabel, resultLabel };
+  const disciplineQuestions = {
+    maintenance: {
+      wear: ['¿Qué desgaste físico o necesidad de servicio presenta?', ['Pasivo; sin componentes de desgaste', 'Bajo; componentes simples y estables', 'Moderado; consumibles o piezas reemplazables', 'Alto; óptica, bombas o fluidos sensibles', 'Muy alto; desgaste frecuente documentado']],
+      history: ['¿Qué muestran los últimos servicios preventivos?', ['Dos o más ciclos conformes documentados', 'Un ciclo conforme documentado', 'Sin historial suficiente de mantenimiento', 'Una falla o desviación aislada', 'Fallas repetidas o servicios no conformes']],
+      detection: ['¿Se detecta el deterioro antes de afectar el uso?', questions[5].options],
+      tolerance: ['¿Qué exigencia tiene la función que debe conservar el servicio?', questions[7].options],
+      changes: ['¿Hubo reparaciones, traslados o modificaciones mecánicas?', questions[8].options]
+    },
+    verification: {
+      wear: ['¿Qué inestabilidad puede aparecer entre controles?', ['Sistema pasivo y estable', 'Baja variabilidad documentada', 'Variabilidad moderada controlable', 'Alta sensibilidad a ajustes o condiciones', 'Desviaciones frecuentes entre controles']],
+      history: ['¿Qué muestran los controles de verificación de esta disciplina?', ['Dos o más ciclos conformes documentados', 'Un ciclo conforme documentado', 'Sin historial suficiente de verificación', 'Un control fuera de aceptación', 'Controles fuera de aceptación repetidos']],
+      detection: ['¿El control detecta errores antes de liberar resultados?', ['Control independiente antes de cada uso', 'Control documentado frecuente', 'Control periódico; no en cada uso', 'Detecta desviaciones de forma tardía', 'No existe control efectivo documentado']],
+      tolerance: ['¿Qué tan estrecho es el criterio de aceptación del control?', questions[7].options],
+      changes: ['¿Hubo ajustes o cambios que puedan invalidar el control?', questions[8].options]
+    },
+    calibration: {
+      wear: ['¿Qué deriva metrológica presenta el sistema de medición?', ['Sin medición relevante ni deriva aplicable', 'Deriva baja; sistema simple y estable', 'Deriva moderada controlable', 'Medición sensible a ajustes o desgaste', 'Deriva frecuente documentada']],
+      history: ['¿Qué muestran los certificados y tendencias de calibración?', ['Dos o más ciclos conformes y estables', 'Un ciclo conforme documentado', 'Sin certificados o historial suficiente', 'Una desviación fuera de tolerancia', 'Desviaciones fuera de tolerancia repetidas']],
+      detection: ['¿Los controles intermedios detectan una pérdida de exactitud?', questions[5].options],
+      tolerance: ['¿Qué exigencia tiene la magnitud y tolerancia de medición?', questions[7].options],
+      changes: ['¿Hubo ajustes, reparaciones o traslado que afecten la medición?', questions[8].options]
+    },
+    qualification: {
+      wear: ['¿Qué complejidad tiene el sistema que debe calificarse?', ['Sistema pasivo y simple', 'Sistema simple y estable', 'Varias funciones o componentes reemplazables', 'Sistema integrado con ajustes sensibles', 'Sistema complejo con inestabilidad frecuente']],
+      history: ['¿Qué evidencia existe de instalación, operación y desempeño?', ['Dos o más ciclos conformes documentados', 'Un ciclo conforme documentado', 'Sin historial suficiente de calificación', 'Un incumplimiento de desempeño', 'Incumplimientos repetidos de desempeño']],
+      detection: ['¿Los controles rutinarios detectan pérdida del estado calificado?', questions[5].options],
+      tolerance: ['¿Qué exigencia tiene el desempeño para el uso previsto?', questions[7].options],
+      changes: ['¿Cambió la instalación, software, configuración o uso previsto?', questions[8].options]
+    }
+  };
+  function questionsFor(kind) {
+    return questions.map((q) => {
+      const specific = disciplineQuestions[kind]?.[q.id];
+      return specific ? { ...q, label: specific[0], options: specific[1] } : { ...q };
+    });
+  }
+  const api = { version, kinds, questions, questionsFor, sourceLinks, calculate, intervalLabel, resultLabel };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LabRisk = api;
 })(typeof window !== 'undefined' ? window : globalThis);

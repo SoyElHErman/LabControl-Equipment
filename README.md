@@ -36,11 +36,10 @@ La sección **Evaluaciones** muestra todos los equipos y cuatro disciplinas:
 mantenimiento preventivo, verificación, calibración y calificación. Los equipos sin respuestas
 aparecen como pendientes; no se infieren respuestas desde la frecuencia existente.
 
-1. Abrir la evaluación integral desde la sección o desde la ficha del equipo.
-2. Responder los nueve criterios comunes una sola vez. Confirmar requisitos y evidencia específicos
-   para cada disciplina; las cuatro recomendaciones se recalculan juntas.
-3. Guardar cuatro resultados de una revisión integral en una única transacción. Se pueden registrar evaluaciones con evidencia pendiente,
-   pero no aprobarlas hasta resolverla.
+1. Abrir la evaluación desde la sección o desde la ficha del equipo y elegir una disciplina.
+2. Completar su matriz independiente y confirmar los requisitos y evidencias específicos.
+3. Guardar el borrador editable, incluso incompleto. Enviar a aprobación cuando no existan pendientes;
+   solo entonces se crea una propuesta histórica de esa disciplina.
 4. Administradores y editores pueden aprobar un intervalo igual o menor que el recomendado,
    indicar fundamento y fecha de revisión y, opcionalmente, aplicarlo al plan maestro.
 5. La aplicación se realiza en una transacción. Si el plan cambió desde la evaluación, se requiere
@@ -48,9 +47,35 @@ aparecen como pendientes; no se infieren respuestas desde la frecuencia existent
 
 ### Política HG-RISK-2 (Vigente)
 
-La condición de uso se responde una vez por equipo. `submit_equipment_risk_batch` impone las mismas
-respuestas a los cuatro resultados, registra un `batch_id` y guarda todo o nada. Los resultados
-se aprueban por disciplina porque los requisitos y certificados no son intercambiables.
+Las cuatro disciplinas tienen matrices independientes (`HG-MATRIX-1`), con preguntas adaptadas
+a mantenimiento, verificación, calibración y calificación. Las dimensiones, pesos y fórmula de
+HG-RISK-2 se conservan; las decisiones históricas no se reinterpretan con las nuevas preguntas.
+`submit_equipment_risk_batch` permanece para compatibilidad histórica, pero la interfaz ya no lo usa.
+
+### Borradores y Decisiones Vigentes
+
+Migración aditiva: `20261218210000_independent_risk_drafts.sql`. Agrega un borrador compartido
+por equipo/disciplina con RLS y escritura exclusiva mediante RPC para administradores y editores.
+`save_equipment_risk_draft` admite respuestas incompletas, actualiza el mismo borrador y comprueba
+la revisión esperada para evitar sobrescrituras concurrentes. Un guardado idéntico no incrementa
+la revisión. `submit_equipment_risk_draft` valida evidencia y genera solo una propuesta de esa
+disciplina; repetir el envío de la misma revisión devuelve el mismo registro.
+Los RPC de borradores son SECURITY DEFINER intencionalmente: la tabla no concede escritura
+directa a authenticated; ambos validan auth.uid(), el rol real del perfil y los parámetros,
+usan search_path vacío y bloquean el equipo/borrador. El aviso del asesor sobre su ejecución
+por authenticated es esperado para estos dos puntos de entrada. Se verificó denegación a visores.
+
+Guardar o enviar no cambia el plan ni la aprobación vigente. La aprobación/aplicación sigue
+siendo explícita y transaccional. `latestRisk` prioriza la última aprobación por fecha de aprobación;
+una propuesta posterior nunca la desplaza. El resumen muestra separadamente si fue aplicada.
+El historial se agrupa por disciplina, está cerrado inicialmente y distingue aprobación vigente,
+aprobaciones anteriores, propuesta pendiente y revisiones históricas. No borra ni modifica filas.
+Esto ordena también Mastersizer sin alterar ninguna frecuencia ni decisión existente.
+
+La evidencia ofrece impresión/PDF, matriz coloreada de intervalos, respuestas, referencias,
+versión de política, identificación del registro y datos de la decisión. Los colores son semánticos
+y van acompañados de niveles y rangos numéricos. Prueba SQL: `tests/independent-risk-database.sql`
+(datos sintéticos y `ROLLBACK`, permisos editor/visor, concurrencia y envíos idempotentes).
 
 **Verificación obligatoria de todos los equipos antes de cada uso** es una regla interna del
 laboratorio, no una periodicidad universal atribuida a ISO 17025. Nunca puede eximirse. La matriz
@@ -64,8 +89,8 @@ proyecta un número de ejecuciones/costo sin información de uso. Los planes con
 conservan tanto el control por uso como su intervalo de calendario.
 
 Los registros HG-RISK-1 no se modifican y mantienen su cálculo histórico. Para revisar una
-verificación antigua se exige la nueva política. Al recuperar respuestas anteriores contradictorias,
-el criterio queda vacío para revisión humana. No se selecciona una respuesta arbitrariamente.
+verificación antigua se exige la nueva política. Cada matriz recupera solamente sus antecedentes;
+no se copian automáticamente respuestas entre disciplinas.
 
 `operations/backfill-risk-from-maintenance.sql` permite reutilizar el cuestionario más reciente
 de mantenimiento para generar únicamente las disciplinas faltantes. Conserva la evaluación original,
@@ -73,8 +98,8 @@ registra su ID como procedencia y deja requisitos/aplicabilidad específicos pen
 no copia aprobaciones ni evidencia técnica entre disciplinas. Ejecutar con un actor autorizado
 mediante `psql -v actor_id=<UUID> -f operations/backfill-risk-from-maintenance.sql`.
 La operación es transaccional e idempotente, y comprueba que no cambien el inventario, los planes,
-la bitácora ni las evaluaciones preexistentes. La cobertura integral reconoce respuestas comunes
-también cuando proceden de una evaluación histórica, sin exigir reescribirla en un nuevo lote.
+la bitácora ni las evaluaciones preexistentes. La cobertura actual cuenta equipos con las cuatro
+disciplinas aprobadas, sin exigir respuestas iguales ni reescribir antecedentes históricos.
 
 Migración: `20261218145030_unified_equipment_assessment.sql`. Prueba transaccional adicional:
 `tests/unified-risk-database.sql`. La migración no cambia frecuencias, fechas ni evaluaciones previas.

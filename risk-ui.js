@@ -15,7 +15,13 @@ async function loadRiskRows() {
       rows.push(...batch);
       if (batch.length < 1000) break;
     }
-    return { rows, error: '' };
+    const drafts = [];
+    for (let start = 0; ; start += 1000) {
+      const batch = requireSupabaseResponse(await supabaseClient.from('equipment_risk_drafts').select('*').order('equipment_id').order('kind').range(start, start + 999));
+      drafts.push(...batch);
+      if (batch.length < 1000) break;
+    }
+    return { rows, drafts, error: '' };
   } catch (error) {
     console.warn('Evaluaciones no disponibles:', error.message);
     return { rows: [], error: 'No se pudieron cargar las evaluaciones. Reintenta; si persiste, revisa la migración de Supabase.' };
@@ -29,7 +35,8 @@ function latestRisk(equipmentId, kind) {
     riskIndex = new Map();
     rows.forEach((item) => {
       const key = JSON.stringify([item.equipment_id, item.kind]);
-      if (!riskIndex.has(key)) riskIndex.set(key, item);
+      const current = riskIndex.get(key);
+      if (!current || (item.status === 'approved' && (current.status !== 'approved' || item.approved_at > current.approved_at))) riskIndex.set(key, item);
     });
   }
   return riskIndex.get(JSON.stringify([equipmentId, kind]));
@@ -74,10 +81,9 @@ function renderRiskOverview(equipments = state.equipments) {
   const profiles = equipments.filter((equipment) => {
     const rows = Object.keys(Risk.kinds).map((kind) => latestRisk(equipment.id, kind));
     if (rows.some((row) => !row)) return false;
-    const questionnaire = (row) => JSON.stringify(Risk.questions.map((question) => row.input.answers?.[question.id]));
-    return rows.every((row) => questionnaire(row) === questionnaire(rows[0]));
+    return rows.every((row) => row.status === 'approved');
   }).length;
-  return '<div class="risk-coverage"><div><span class="eyebrow">Control de frecuencias</span><h3>' + profiles + ' de ' + equipments.length + ' equipos con evaluación integral</h3>'
+  return '<div class="risk-coverage"><div><span class="eyebrow">Control de frecuencias</span><h3>' + profiles + ' de ' + equipments.length + ' equipos con las cuatro evaluaciones aprobadas</h3>'
     + '<p>' + (stats.total - stats.pending) + ' resultados registrados · ' + stats.differences + ' diferencias · ' + stats.aligned + ' aprobados y alineados</p></div>'
     + '<progress aria-label="Cobertura de evaluación integral" value="' + profiles + '" max="' + (equipments.length || 1) + '"></progress>'
     + '<button class="action-button secondary" data-action="open-risk-view" type="button">' + icon('shield') + ' Evaluaciones</button></div>';
@@ -116,8 +122,9 @@ function renderRiskRows() {
         const comparison = riskComparison(eq, kind, assessment);
         const plan = riskPlan(eq, kind, assessment);
         const current = plan ? isMaintenanceExemptionService(plan.type) ? 'No requiere' : planFrequencyLabel(plan) : kind === 'verification' ? 'Antes de cada uso · obligatorio' : 'Sin plan';
+        const draft = (state.riskDrafts || []).find((row) => row.equipment_id === eq.id && row.kind === kind);
         return '<td><span class="risk-current">Vigente: ' + escapeHtml(current) + '</span><button type="button" class="risk-cell-button" data-action="assess-equipment" data-id="' + escapeHtml(eq.id) + '" data-kind="' + kind + '"><span class="badge ' + comparison.tone + '">' + comparison.label + '</span><span>'
-          + (result?.complete ? result.score + '/100 · ' + escapeHtml(result.label) : canEditData() ? '+ Evaluar' : 'Sin evaluación') + '</span></button></td>';
+          + (result?.complete ? result.score + '/100 · ' + escapeHtml(result.label) : canEditData() ? '+ Evaluar' : 'Sin evaluación') + '</span>' + (draft && draft.revision !== draft.submitted_revision ? '<small>Borrador en curso</small>' : '') + '</button></td>';
       }).join('') + '</tr>';
   }).join('');
   $('#riskTableBody').innerHTML = html || '<tr><td colspan="5">' + emptyState('No hay equipos para los filtros seleccionados.') + '</td></tr>';
@@ -152,7 +159,8 @@ function readRiskInput(form, kind = 'maintenance') {
     applicable: kind === 'verification' ? 'yes' : value('applicable'),
     requirement: value('requirement'), maxInterval: value('maxInterval'),
     requirementRef: value('requirementRef'), historyRef: value('historyRef'),
-    exemptionEvidence: value('exemptionEvidence'), additionalCheck: value('additionalCheck') || 'risk'
+    exemptionEvidence: value('exemptionEvidence'), additionalCheck: value('additionalCheck') || 'risk',
+    criterionEvidence: Object.fromEntries(Risk.questions.map((q) => [q.id, data['evidence_' + q.id] || '']))
   };
 }
 function riskResultHtml(kind, input, policyVersion = Risk.version) {
@@ -166,41 +174,37 @@ function riskResultHtml(kind, input, policyVersion = Risk.version) {
 function riskHistoryRow(item, editable) {
   const decision = item.decision;
   const approval = item.approved_by ? state.users.find((user) => user.id === item.approved_by)?.name || 'Usuario registrado' : '';
-  return '<div class="risk-history-row"><div><strong>' + Risk.kinds[item.kind].label + ' · ' + (item.status === 'approved' ? 'Aprobada' : 'Evaluación registrada') + '</strong>'
+  const selected = latestRisk(item.equipment_id, item.kind);
+  const currentApproval = item.status === 'approved' && selected?.id === item.id;
+  const newest = (state.riskAssessments || []).find((row) => row.equipment_id === item.equipment_id && row.kind === item.kind);
+  const reviewable = item.status === 'submitted' && newest?.id === item.id && (!selected?.approved_at || item.created_at > selected.approved_at);
+  const label = currentApproval ? 'Aprobada vigente' : item.status === 'approved' ? 'Aprobación anterior' : reviewable ? 'Propuesta pendiente' : 'Revisión histórica · no vigente';
+  return '<div class="risk-history-row"><div><strong>' + Risk.kinds[item.kind].label + ' · ' + label + '</strong>'
     + '<span>' + escapeHtml(new Date(item.created_at).toLocaleString('es-CL')) + ' · ' + escapeHtml(state.users.find((user) => user.id === item.created_by)?.name || 'Usuario registrado') + '</span>'
     + (approval ? '<span>Aprobó: ' + escapeHtml(approval) + ' · ' + escapeHtml(new Date(item.approved_at).toLocaleString('es-CL')) + '</span>' : '') + '</div>'
     + (item.input.source_maintenance_assessment_id ? '<p>Recomendación generada desde el cuestionario de mantenimiento. Requisitos y evidencia de esta disciplina pendientes de revisión.</p>' : '')
     + '<p>' + escapeHtml(decision ? Risk.resultLabel(decision) + ' · ' + (item.applied_at ? 'Aplicada al plan' : 'Sin cambiar el plan') + ' · ' + decision.reason : 'Pendiente de aprobación') + '</p>'
     + '<button class="action-button compact secondary" type="button" data-action="risk-history-detail" data-id="' + item.id + '">Ver evidencia</button>'
-    + (editable && item.status === 'submitted' ? '<button class="action-button compact secondary" type="button" data-action="risk-review" data-id="' + item.id + '">Revisar / aprobar</button>' : '') + '</div>';
+    + (editable && reviewable ? '<button class="action-button compact secondary" type="button" data-action="risk-review" data-id="' + item.id + '">Revisar / aprobar</button>' : '') + '</div>';
 }
 
 function openRiskHistoryDetail(id) {
   const item = (state.riskAssessments || []).find((row) => row.id === id);
   if (!item) return;
+  const questions = item.input.matrixVersion ? Risk.questionsFor(item.kind) : Risk.questions;
+  const weightIndex = Object.keys(Risk.kinds).indexOf(item.kind);
   openModal('<div class="modal risk-method" role="dialog" aria-modal="true" aria-label="Evidencia de evaluación"><div class="modal-header"><h2>Evidencia registrada</h2><button class="icon-button secondary" type="button" data-action="close-modal" title="Cerrar">' + icon('x') + '</button></div><div class="modal-body">'
-    + '<p><strong>' + escapeHtml(Risk.kinds[item.kind].label) + '</strong> · ' + escapeHtml(item.policy_version) + '</p><dl>'
-    + Risk.questions.map((question) => '<dt>' + question.label + '</dt><dd>' + escapeHtml(question.options[item.input.answers[question.id] - 1] || 'Sin respuesta') + '</dd>').join('') + '</dl>'
+    + '<p><strong>' + escapeHtml(Risk.kinds[item.kind].label) + '</strong> · ' + escapeHtml(item.policy_version) + (item.input.matrixVersion ? ' · ' + escapeHtml(item.input.matrixVersion) : ' · Cuestionario histórico') + '</p><table class="risk-evidence-table"><thead><tr><th>Criterio</th><th>Respuesta y evidencia</th><th>Peso / puntos</th></tr></thead><tbody>'
+    + questions.map((question) => '<tr><th scope="row">' + escapeHtml(question.label) + '</th><td>' + escapeHtml(question.options[item.input.answers[question.id] - 1] || 'Sin respuesta') + (item.input.criterionEvidence?.[question.id] ? '<p>' + escapeHtml(item.input.criterionEvidence[question.id]) + '</p>' : '') + '</td><td>' + question.weights[weightIndex] + ' / ' + ((item.input.answers[question.id] - 1) * question.weights[weightIndex]) + '</td></tr>').join('') + '</tbody></table>'
     + '<h3>Fundamento</h3><p>' + escapeHtml(item.input.evidence) + '</p><p>Requisito: ' + escapeHtml(item.input.requirementRef || 'No identificado / por confirmar') + '</p><p>Historial: ' + escapeHtml(item.input.historyRef || 'Sin referencia') + '</p><p>No aplicabilidad: ' + escapeHtml(item.input.exemptionEvidence || 'No declarada') + '</p>'
-    + riskResultHtml(item.kind, item.input, item.policy_version) + '</div><div class="modal-footer"><button class="action-button secondary" type="button" data-action="risk-history-back" data-id="' + id + '">Volver a evaluación</button></div></div>');
+    + '<p>Equipo: ' + escapeHtml(getEquipment(item.equipment_id)?.name || item.equipment_id) + ' · Registro: ' + escapeHtml(item.id) + '</p><p>Fecha: ' + escapeHtml(new Date(item.created_at).toLocaleString('es-CL')) + ' · ' + escapeHtml(item.status === 'approved' ? 'Aprobada: ' + new Date(item.approved_at).toLocaleString('es-CL') + ' · ' + (state.users.find((u) => u.id === item.approved_by)?.name || 'Usuario registrado') : 'Sin aprobación') + '</p>'
+    + (item.decision ? '<p>Decisión: ' + escapeHtml(Risk.resultLabel(item.decision)) + ' · ' + escapeHtml(item.decision.reason) + ' · Revisión: ' + escapeHtml(item.review_due) + '</p>' : '')
+    + riskFrequencyBands(item.kind, item.result?.band, item.policy_version) + riskResultHtml(item.kind, item.input, item.policy_version) + '</div><div class="modal-footer"><button class="action-button secondary" type="button" data-action="risk-history-back" data-id="' + id + '">Volver a evaluación</button><button class="action-button secondary" type="button" data-action="risk-print">' + icon('download') + ' Imprimir / PDF</button></div></div>');
 }
 
-function unifiedRiskDraft(equipmentId) {
-  const existing = Object.keys(Risk.kinds).map((kind) => latestRisk(equipmentId, kind)).filter(Boolean);
-  const answers = {};
-  const conflicts = [];
-  Risk.questions.forEach((question) => {
-    const values = [...new Set(existing.map((row) => row.input.answers?.[question.id]).filter((value) => Number.isInteger(value)))];
-    if (values.length === 1) answers[question.id] = values[0];
-    if (values.length > 1) conflicts.push(question.label);
-  });
-  const latestBatch = existing.find((row) => row.batch_id);
-  return { answers, conflicts, context: latestBatch?.input.context || '' };
-}
-
-function renderRiskScope(equipment, kind, editable, expanded) {
+function renderRiskScope(equipment, kind, editable, expanded, source) {
   const config = Risk.kinds[kind];
-  const latest = latestRisk(equipment.id, kind);
+  const latest = source || latestRisk(equipment.id, kind);
   const input = latest?.input || { applicable: 'yes', requirement: 'unknown' };
   const plan = riskPlan(equipment, kind, latest);
   const options = equipment.plans.filter((p) => !isMaintenanceExemptionService(p.type) && (kind === 'maintenance' ? isMaintenanceService(p.type) : kind === 'verification' ? /verifica|monitoreo/i.test(p.type) : kind === 'calibration' ? /calibr/i.test(p.type) : p.type === config.service));
@@ -223,51 +227,98 @@ function renderRiskScope(equipment, kind, editable, expanded) {
     + '</div></details>';
 }
 
-function renderUnifiedRiskResults(form) {
-  return '<div class="risk-notice">Verificación: antes de cada uso, para todos los equipos. Los controles por calendario son adicionales.</div>' + Object.entries(Risk.kinds).map(([kind, config]) => '<section class="risk-result-item" data-risk-result="' + kind + '"><h3>' + config.label + '</h3>' + riskResultHtml(kind, readRiskInput(form, kind)) + '</section>').join('');
+function riskFrequencyBands(kind, selected, policyVersion = Risk.version) {
+  const tones = ['success', 'info', 'warning', 'danger'];
+  const legacy = policyVersion === 'HG-RISK-1';
+  const bands = kind === 'verification' && legacy ? [30,7,1,1] : Risk.kinds[kind].bands;
+  return '<table class="risk-bands risk-score-table"><caption>Riesgo y frecuencia orientativa · política interna ' + escapeHtml(policyVersion) + '</caption><thead><tr><th>Puntaje</th><th>Nivel de riesgo</th><th>Frecuencia base</th></tr></thead><tbody>'
+    + bands.map((value, i) => '<tr class="risk-band-' + tones[i] + (selected === i ? ' selected' : '') + '"><td>' + ['0–24', '25–49', '50–74', '75–100'][i] + (selected === i ? ' · Actual' : '') + '</td><td>' + ['Bajo', 'Moderado', 'Alto', 'Muy alto'][i] + '</td><td>' + escapeHtml(kind === 'verification' && !legacy ? 'Antes de cada uso' + (value ? ' + ' + Risk.intervalLabel(value, 'days') : '') : Risk.intervalLabel(value, Risk.kinds[kind].unit)) + '</td></tr>').join('')
+    + '</tbody></table><p class="risk-footnote">Prevalecen los requisitos documentados y las restricciones del historial. La no aplicabilidad requiere justificación; nunca se asigna por puntaje bajo. En calificación también se revisan cambios, reparaciones y traslados.</p>';
+}
+
+function riskWorkingSource(equipmentId, kind) {
+  const draft = (state.riskDrafts || []).find((row) => row.equipment_id === equipmentId && row.kind === kind);
+  const newest = (state.riskAssessments || []).find((row) => row.equipment_id === equipmentId && row.kind === kind);
+  return { draft, source: draft || newest };
+}
+
+function riskApprovedSummary(equipmentId) {
+  return '<section class="risk-approved"><h3>Decisiones aprobadas vigentes</h3><div class="risk-approved-grid">' + Object.entries(Risk.kinds).map(([kind, config]) => {
+    const item = latestRisk(equipmentId, kind);
+    return '<div><span>' + config.label + '</span><strong>' + escapeHtml(item?.status === 'approved' ? Risk.resultLabel(item.decision || item.result) : 'Sin aprobación') + '</strong>'
+      + (item?.status === 'approved' ? '<small>' + (item.applied_at ? 'Aplicada al plan' : 'Aprobada · no aplicada') + ' · ' + escapeHtml(new Date(item.approved_at).toLocaleDateString('es-CL')) + '</small><button class="risk-equipment-link" type="button" data-action="risk-history-detail" data-id="' + item.id + '">Ver evidencia</button>' : '') + '</div>';
+  }).join('') + '</div></section>';
 }
 
 function openRiskAssessment(equipmentId, kind = 'maintenance') {
   const equipment = getEquipment(equipmentId);
   if (!equipment || !Risk.kinds[kind]) return;
-  const draft = unifiedRiskDraft(equipmentId);
-  const history = (state.riskAssessments || []).filter((item) => item.equipment_id === equipmentId);
+  const { draft, source } = riskWorkingSource(equipmentId, kind);
+  const input = source?.input || { answers: {}, applicable: 'yes', requirement: 'unknown' };
   const editable = canEditData() && !state.riskError;
-  openModal('<form class="modal risk-modal" role="dialog" aria-modal="true" aria-label="Evaluación integral del equipo" data-risk-form data-equipment="' + escapeHtml(equipmentId) + '"><div class="modal-header"><div><span class="eyebrow">' + escapeHtml(equipment.assetTag) + ' · ' + escapeHtml(equipment.name) + '</span><h2>Una evaluación · cuatro frecuencias</h2></div><button type="button" class="icon-button secondary" title="Cerrar" data-action="close-modal">' + icon('x') + '</button></div>'
-    + '<div class="modal-body risk-form-layout"><fieldset class="risk-questions" ' + (!editable ? 'disabled' : '') + '><legend>Condición de uso del equipo</legend>'
-    + (draft.conflicts.length ? '<div class="risk-notice">Hay respuestas previas diferentes en algunos criterios. Esos campos quedaron sin seleccionar para que los revises; no se sobrescribió ninguna evaluación.</div>' : history.length ? '<div class="risk-notice">Respuestas recuperadas del historial. Confirma que describan la condición actual. Guardar crea una nueva revisión; no modifica las anteriores.</div>' : '')
-    + Risk.questions.map((q) => riskSelect(q.label, q.id, q.options.map((label, i) => [i + 1, (i + 1) + ' · ' + label]), draft.answers[q.id])).join('')
-    + '<div class="control"><label for="risk-context">Uso previsto y fundamento común</label><textarea id="risk-context" name="context" required>' + escapeHtml(draft.context) + '</textarea></div>'
-    + '<h3>Requisitos y evidencia por disciplina</h3>'
-    + Object.keys(Risk.kinds).map((key) => renderRiskScope(equipment, key, editable, key === kind)).join('')
-    + '</fieldset><aside class="risk-result" id="riskLiveResult" aria-live="polite"></aside>'
-    + '<section class="risk-history"><h3>Historial de decisiones</h3>' + (history.length ? history.map((item) => riskHistoryRow(item, editable)).join('') : emptyState('Sin evaluaciones previas.')) + '</section></div><div class="modal-footer"><button class="action-button secondary" type="button" data-action="close-modal">Cerrar</button>'
-    + (editable ? '<button class="action-button" type="submit">' + icon('save') + ' Guardar evaluación integral</button>' : '') + '</div></form>');
+  const history = (state.riskAssessments || []).filter((item) => item.equipment_id === equipmentId && item.kind === kind);
+  const approved = latestRisk(equipmentId, kind);
+  const newest = history[0];
+  const pending = newest?.status === 'submitted' && (!approved?.approved_at || newest.created_at > approved.approved_at) ? newest : null;
+  const weightIndex = Object.keys(Risk.kinds).indexOf(kind);
+  openModal('<form novalidate class="modal risk-modal risk-independent" role="dialog" aria-modal="true" aria-label="Evaluación de frecuencias" data-risk-form data-equipment="' + escapeHtml(equipmentId) + '" data-kind="' + kind + '" data-revision="' + (draft?.revision || 0) + '"><div class="modal-header"><div><span class="eyebrow">' + escapeHtml(equipment.assetTag + ' · ' + equipment.name) + '</span><h2>Evaluación de frecuencias</h2></div><button type="button" class="icon-button secondary" title="Cerrar" data-action="close-modal">' + icon('x') + '</button></div>'
+    + riskApprovedSummary(equipmentId) + '<div class="modal-body">'
+    + '<nav class="risk-tabs" aria-label="Matrices de evaluación">' + Object.entries(Risk.kinds).map(([key, config]) => '<button type="button" data-action="risk-matrix-tab" data-kind="' + key + '" aria-pressed="' + (key === kind) + '" class="' + (key === kind ? 'active' : '') + '">' + config.label + '</button>').join('') + '</nav>'
+    + '<div class="risk-work-heading"><div><h3>' + Risk.kinds[kind].label + '</h3><p>' + (draft ? 'Borrador guardado · ' + escapeHtml(new Date(draft.updated_at).toLocaleString('es-CL')) : source ? 'Antecedentes recuperados; confirma las respuestas de esta disciplina.' : 'Nueva evaluación independiente') + '</p></div>'
+    + (pending ? '<button class="action-button secondary" type="button" data-action="risk-review" data-id="' + pending.id + '">Revisar propuesta enviada</button>' : '') + '</div>'
+    + '<div class="risk-independent-layout"><fieldset class="risk-questions" ' + (!editable ? 'disabled' : '') + '><legend>Matriz de evaluación</legend><table class="risk-matrix"><thead><tr><th>Criterio</th><th>Evaluación y evidencia</th><th>Peso</th><th>Puntos</th></tr></thead><tbody>'
+    + Risk.questionsFor(kind).map((q, i) => '<tr><th scope="row"><span class="risk-row-number">' + (i + 1) + '</span>' + escapeHtml(q.label) + '</th><td>' + riskSelect(q.label, q.id, q.options.map((label, n) => [n + 1, (n + 1) + ' · ' + label]), input.answers?.[q.id], false)
+      + '<details class="risk-criterion-evidence"><summary>Evidencia del criterio</summary>' + riskTextArea('Referencia o evidencia · criterio ' + (i + 1), 'evidence_' + q.id, input.criterionEvidence?.[q.id] || '') + '</details></td><td>' + q.weights[weightIndex] + '</td><td data-risk-points="' + q.id + '">—</td></tr>').join('')
+    + '</tbody></table>' + riskTextArea('Uso previsto y fundamento', 'context', input.context || '')
+    + renderRiskScope(equipment, kind, editable, true, source) + '</fieldset><aside class="risk-result" id="riskLiveResult" aria-live="polite"></aside></div>'
+    + '<details class="risk-history"><summary>Historial de ' + Risk.kinds[kind].label.toLowerCase() + ' · ' + history.length + ' registros conservados</summary>' + (history.length ? history.map((item) => riskHistoryRow(item, editable)).join('') : emptyState('Sin revisiones registradas.')) + '</details>'
+    + '</div><div class="modal-footer"><span id="riskDraftStatus" role="status"></span><button class="action-button secondary" type="button" data-action="close-modal">Cerrar</button>'
+    + (editable ? '<button class="action-button secondary" type="submit">' + icon('save') + ' Guardar borrador</button><button class="action-button" type="button" data-action="risk-submit-draft">Enviar a aprobación</button>' : '') + '</div></form>');
   const form = $('#modalRoot [data-risk-form]');
-  $('#riskLiveResult').innerHTML = renderUnifiedRiskResults(form);
+  updateRiskMatrix(form);
+  form.dataset.baseline = riskFormSignature(form);
 }
-async function saveRiskAssessment(form) {
-  if (!canEditData() || riskSaveBusy || state.riskError) return;
-  const disciplines = Object.keys(Risk.kinds).map((kind) => {
-    const input = readRiskInput(form, kind);
-    return { kind, input, plan_type: form.elements[kind + '_plan_type'].value || Risk.kinds[kind].service };
+
+function riskFormSignature(form) {
+  return JSON.stringify([...new FormData(form).entries()]);
+}
+
+function updateRiskMatrix(form) {
+  const kind = form.dataset.kind;
+  const input = readRiskInput(form, kind);
+  const result = Risk.calculate(kind, input);
+  const index = Object.keys(Risk.kinds).indexOf(kind);
+  Risk.questions.forEach((q) => {
+    const cell = form.querySelector('[data-risk-points="' + q.id + '"]');
+    const value = input.answers[q.id];
+    cell.textContent = value >= 1 && value <= 5 ? (value - 1) * q.weights[index] + ' / ' + 4 * q.weights[index] : '—';
   });
-  if (disciplines.some((item) => !Risk.calculate(item.kind, item.input).complete)) return showToast('Responde una vez los nueve criterios del equipo.');
+  $('#riskLiveResult').innerHTML = riskResultHtml(kind, input) + riskFrequencyBands(kind, result.band);
+  const submit = form.querySelector('[data-action="risk-submit-draft"]');
+  if (submit) { submit.disabled = !result.approvable; submit.title = result.approvable ? 'Enviar solamente esta disciplina' : 'Completa los pendientes indicados en el resultado'; }
+}
+
+async function saveRiskAssessment(form, submit = false) {
+  if (!canEditData() || riskSaveBusy || state.riskError) return;
+  const kind = form.dataset.kind;
+  const input = { ...readRiskInput(form, kind), matrixVersion: 'HG-MATRIX-1' };
+  if (submit && !Risk.calculate(kind, input).approvable) return showToast('Completa los pendientes antes de enviar. Puedes guardar el borrador.');
   riskSaveBusy = true;
-  const button = form.querySelector('[type="submit"]'); button.disabled = true;
+  const buttons = [...form.querySelectorAll('.modal-footer button')]; buttons.forEach((button) => { button.disabled = true; });
   try {
-    requireSupabaseResponse(await supabaseClient.rpc('submit_equipment_risk_batch', {
-      p_equipment_id: form.dataset.equipment,
-      p_answers: disciplines[0].input.answers,
-      p_context: form.elements.context.value.trim(),
-      p_disciplines: disciplines.map((item) => ({ kind: item.kind, input: item.input, plan_type: item.plan_type }))
+    const response = requireSupabaseResponse(await supabaseClient.rpc('save_equipment_risk_draft', {
+      p_equipment_id: form.dataset.equipment, p_kind: kind, p_input: input,
+      p_plan_type: form.elements[kind + '_plan_type'].value || Risk.kinds[kind].service,
+      p_expected_revision: Number(form.dataset.revision)
     }));
+    const draft = Array.isArray(response) ? response[0] : response;
+    form.dataset.revision = draft.revision;
+    if (submit) requireSupabaseResponse(await supabaseClient.rpc('submit_equipment_risk_draft', { p_equipment_id: form.dataset.equipment, p_kind: kind, p_revision: draft.revision }));
     await refreshRemoteState();
-    closeModal();
-    openRiskAssessment(form.dataset.equipment);
-    showToast('Evaluación integral guardada: cuatro recomendaciones. Plan vigente sin cambios.');
-  } catch (error) { showToast(error.message || 'No se pudo guardar la evaluación integral.'); }
-  finally { riskSaveBusy = false; button.disabled = false; }
+    openRiskAssessment(form.dataset.equipment, kind);
+    $('#riskDraftStatus').textContent = submit ? 'Propuesta enviada. Aprobación vigente sin cambios.' : 'Borrador guardado. Sin crear registros históricos.';
+  } catch (error) { showToast(error.message || 'No se pudo guardar el borrador.'); }
+  finally { riskSaveBusy = false; buttons.forEach((button) => { button.disabled = false; }); }
 }
 function openRiskReview(id) {
   if (!canEditData()) return;
@@ -343,6 +394,16 @@ document.addEventListener('click', async (event) => {
   if (!button) return;
   const action = button.dataset.action;
   if (action === 'assess-equipment') openRiskAssessment(button.dataset.id, button.dataset.kind);
+  if (action === 'risk-matrix-tab') {
+    const form = button.closest('[data-risk-form]');
+    if (button.dataset.kind === form.dataset.kind) return;
+    if (riskFormSignature(form) !== form.dataset.baseline && !confirm('Hay cambios sin guardar. ¿Cambiar de matriz y descartarlos?')) return;
+    openRiskAssessment(form.dataset.equipment, button.dataset.kind);
+  }
+  if (action === 'risk-submit-draft') {
+    if (confirm('¿Enviar esta disciplina a aprobación? No se cambiarán las frecuencias vigentes.')) saveRiskAssessment(button.closest('form'), true);
+  }
+  if (action === 'risk-print') window.print();
   if (action === 'open-risk-view') setActiveView('evaluaciones');
   if (action === 'risk-review') openRiskReview(button.dataset.id);
   if (action === 'risk-history-detail') openRiskHistoryDetail(button.dataset.id);
@@ -361,7 +422,9 @@ document.addEventListener('input', (event) => {
       const description = event.target.closest('.control')?.querySelector('.risk-selected-description');
       if (description) description.textContent = event.target.value ? event.target.selectedOptions[0]?.textContent || '' : '';
     }
-    $('#riskLiveResult').innerHTML = renderUnifiedRiskResults(form);
+    updateRiskMatrix(form);
+    const status = $('#riskDraftStatus');
+    if (status) status.textContent = 'Cambios sin guardar';
   }
 });
 document.addEventListener('change', (event) => {
@@ -383,3 +446,19 @@ document.addEventListener('keydown', (event) => {
   if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
 });
+
+document.addEventListener('click', (event) => {
+  const form = $('#modalRoot [data-risk-form]');
+  if (!form || riskSaveBusy || riskFormSignature(form) === form.dataset.baseline) return;
+  const action = event.target.closest('[data-action]')?.dataset.action;
+  if (!['close-modal','risk-review','risk-history-detail'].includes(action) && event.target.id !== 'modalRoot') return;
+  if (!confirm('Hay cambios sin guardar. ¿Descartarlos?')) { event.preventDefault(); event.stopImmediatePropagation(); }
+}, true);
+
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  const form = $('#modalRoot [data-risk-form]');
+  if (form && riskFormSignature(form) !== form.dataset.baseline && !confirm('Hay cambios sin guardar. ¿Descartarlos?')) {
+    event.preventDefault(); event.stopImmediatePropagation();
+  }
+}, true);

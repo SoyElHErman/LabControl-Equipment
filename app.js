@@ -1053,6 +1053,7 @@ async function loadRemoteState() {
     equipments,
     events: eventData.map(rowToEvent),
     riskAssessments: riskData.rows,
+    riskDrafts: riskData.drafts || [],
     riskError: riskData.error,
     ui: storedUi.ui || storedUi
   });
