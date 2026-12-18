@@ -1816,9 +1816,23 @@ function nextId(prefix) {
 
 function showToast(message) {
   const toast = $("#toast");
+  clearTimeout(toastTimer);
+  const riskFooter = $("#modalRoot.open .risk-modal > .modal-footer, #modalRoot.open .risk-method > .modal-footer, #modalRoot.open [data-risk-review] > .modal-footer");
+  if (riskFooter) {
+    toast.classList.remove("show");
+    let feedback = $(".risk-feedback", riskFooter);
+    if (!feedback) {
+      feedback = document.createElement("div");
+      feedback.className = "risk-feedback";
+      feedback.setAttribute("role", "status");
+      feedback.setAttribute("aria-live", "polite");
+      riskFooter.prepend(feedback);
+    }
+    feedback.textContent = message;
+    return;
+  }
   toast.textContent = message;
   toast.classList.add("show");
-  clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toast.classList.remove("show"), 2600);
 }
 
@@ -4804,6 +4818,7 @@ function appendPlanRowToModal() {
 function openModal(content) {
   const modalRoot = $("#modalRoot");
   modalRoot.innerHTML = content;
+  if ($(".risk-modal, .risk-method, [data-risk-review]", modalRoot)) $("#toast").classList.remove("show");
   modalRoot.classList.add("open");
   modalRoot.setAttribute("aria-hidden", "false");
   syncAllPlanExemptionControls(modalRoot);

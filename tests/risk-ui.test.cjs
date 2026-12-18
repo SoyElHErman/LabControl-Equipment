@@ -96,6 +96,29 @@ test('Risk workflow and responsive workspace preserve existing views', { timeout
     await page.locator('[name="context"]').fill('Evaluación funcional con información de uso documentada.');
     assert.equal(await page.locator('#riskLiveResult [data-risk-result]').count(), 4);
     await page.locator('#riskLiveResult').getByText('/100').first().waitFor();
+    await page.locator('#riskLiveResult details').evaluateAll((elements) => elements.forEach((element) => { element.open = true; }));
+    for (const width of [1440, 1024, 768, 390, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      const geometry = await page.locator('.risk-modal').evaluate((modal) => {
+        const body = modal.querySelector('.modal-body');
+        const header = modal.querySelector('.modal-header').getBoundingClientRect();
+        const footer = modal.querySelector('.modal-footer').getBoundingClientRect();
+        const rect = body.getBoundingClientRect();
+        return { width: modal.clientWidth, scrollWidth: modal.scrollWidth, bodyWidth: body.clientWidth, bodyScrollWidth: body.scrollWidth,
+          bodyTop: rect.top, bodyBottom: rect.bottom, headerBottom: header.bottom, footerTop: footer.top,
+          tables: [...modal.querySelectorAll('.risk-score-table')].map((table) => ({ width: table.getBoundingClientRect().width, available: table.closest('.risk-result').getBoundingClientRect().width })),
+          fixedHeaders: [...modal.querySelectorAll('.risk-score-table th')].some((cell) => getComputedStyle(cell).position === 'sticky') };
+      });
+      assert.ok(geometry.scrollWidth <= geometry.width + 1, 'Modal overflow with expanded breakdown at ' + width);
+      assert.ok(geometry.bodyScrollWidth <= geometry.bodyWidth + 1, 'Body overflow with expanded breakdown at ' + width);
+      assert.ok(geometry.bodyTop >= geometry.headerBottom - 1, 'Header overlaps content at ' + width);
+      assert.ok(geometry.bodyBottom <= geometry.footerTop + 1, 'Footer overlaps content at ' + width);
+      assert.ok(geometry.tables.every((table) => table.width <= table.available + 1), 'Breakdown escapes its column at ' + width);
+      assert.equal(geometry.fixedHeaders, false, 'Breakdown headings should not overlay other text');
+      await page.screenshot({ path: path.join(artifacts, 'expanded-assessment-' + width + '.png'), animations: 'disabled' });
+    }
+    await page.locator('#riskLiveResult details').evaluateAll((elements) => elements.forEach((element) => { element.open = false; }));
+    await page.setViewportSize({ width: 1440, height: 1000 });
     await page.screenshot({ path: path.join(artifacts, 'assessment-form-desktop.png') });
     await page.setViewportSize({ width: 390, height: 1000 });
     await page.screenshot({ path: path.join(artifacts, 'assessment-form-mobile.png') });
@@ -103,6 +126,35 @@ test('Risk workflow and responsive workspace preserve existing views', { timeout
     await page.locator('[data-risk-form] [type="submit"]').click();
     await page.getByRole('button', { name: 'Revisar / aprobar', exact: true }).first().waitFor();
     assert.equal(await page.evaluate(() => window.__riskFixture.equipment_risk_assessments.length), 4);
+    await page.locator('.risk-feedback').waitFor();
+    assert.equal(await page.locator('#toast.show').count(), 0);
+    const feedbackFits = await page.locator('.risk-modal').evaluate((modal) => {
+      const feedback = modal.querySelector('.risk-feedback').getBoundingClientRect();
+      const button = modal.querySelector('[type="submit"]').getBoundingClientRect();
+      return feedback.bottom <= button.top;
+    });
+    assert.ok(feedbackFits, 'Feedback covers the save button');
+    await page.evaluate(async () => {
+      const row = window.__riskFixture.equipment_risk_assessments[0];
+      row.input.evidence = 'Evidencia completa que no comienza por el contexto. ' + 'Revisión técnica documentada. '.repeat(10);
+      row.input.requirementRef = 'https://example.invalid/manual/' + 'referencia-sin-espacios-'.repeat(18);
+      row.input.historyRef = 'Referencia del historial, certificados y controles. '.repeat(12);
+      await refreshRemoteState();
+      openRiskAssessment('fixture-0');
+    });
+    assert.match(await page.locator('[name="maintenance_evidence"]').inputValue(), /^Evidencia completa que no comienza/);
+    assert.equal(await page.locator('[name="maintenance_evidence"]').evaluate((element) => element.tagName), 'TEXTAREA');
+    await page.locator('[data-action="risk-history-detail"]').first().click();
+    for (const width of [1440, 768, 390, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      const fits = await page.locator('.risk-method').evaluate((modal) => {
+        const body = modal.querySelector('.modal-body');
+        return body.scrollWidth <= body.clientWidth + 1 && modal.scrollWidth <= modal.clientWidth + 1;
+      });
+      assert.ok(fits, 'Long evidence overflows at ' + width);
+      await page.screenshot({ path: path.join(artifacts, 'evidence-' + width + '.png'), animations: 'disabled' });
+    }
+    await page.locator('[data-action="risk-history-back"]').click();
     await page.getByRole('button', { name: 'Revisar / aprobar', exact: true }).first().click();
     await page.locator('[name="reason"]').fill('Se confirma el uso y se aprueba el intervalo propuesto.');
     await page.locator('[data-risk-review] [type="submit"]').click();

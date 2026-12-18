@@ -80,21 +80,39 @@ progress::-webkit-progress-value { background: #267852; }
 .risk-tabs button { padding: 11px 15px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
 .risk-tabs button.active { color: #185238; border-bottom-color: #267852; font-weight: 600; }
 .risk-toolbar { display: grid; grid-template-columns: minmax(220px,1fr) 220px 250px; gap: 16px; margin: 0; padding: 0; background: transparent; border: 0; }
-.risk-table { min-width: 1000px; width: 100%; }
+.risk-page > *, .risk-heading > *, .risk-coverage > * { min-width: 0; }
+.risk-page .table-wrap { max-width: 100%; min-width: 0; }
+.risk-table { min-width: 1000px; width: 100%; table-layout: fixed; }
+.risk-table th:first-child { width: 28%; }
+.risk-table th:not(:first-child) { width: 18%; }
 .risk-table th { background: #f8faf8; padding: 14px; vertical-align: bottom; }
 .risk-table td { padding: 16px 14px; vertical-align: top; min-width: 175px; border-bottom: 1px solid #ebefec; }
 .risk-table td:first-child { min-width: 230px; max-width: 320px; }
 .risk-equipment-link { padding: 0; color: #176847; background: transparent; border: 0; cursor: pointer; font: inherit; font-weight: 650; }
 .risk-equipment-name { display: block; font-size: 14px; margin: 4px 0; overflow-wrap: anywhere; }
 .risk-table small { display: block; color: var(--muted); font-size: 12px; }
-.risk-current { display: block; margin-bottom: 9px; font-size: 12px; color: var(--muted); }
+.risk-current { display: block; margin-bottom: 9px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .risk-cell-button { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; text-align: left; border: 0; background: none; padding: 0; font: inherit; font-size: 12px; color: #314739; cursor: pointer; }
+.risk-cell-button { max-width: 100%; overflow-wrap: anywhere; }
 .risk-cell-button .badge { white-space: normal; }
 .risk-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
-.risk-modal { width: min(1040px, 96vw); }
-.risk-modal .modal-header, .risk-modal .modal-footer { background: #fff; z-index: 3; }
+.modal-root:has(.risk-modal, .risk-method, [data-risk-review]) { backdrop-filter: none; }
+.risk-modal, .risk-method, [data-risk-review] { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); overflow: hidden; }
+.risk-modal { width: min(1120px, 96vw); height: min(900px, calc(100dvh - 32px)); }
+.risk-modal > .modal-header, .risk-modal > .modal-footer,
+.risk-method > .modal-header, .risk-method > .modal-footer,
+[data-risk-review] > .modal-header, [data-risk-review] > .modal-footer { position: static; flex: 0 0 auto; background: #fff; z-index: 1; flex-wrap: wrap; }
+.risk-modal > .modal-header, .risk-method > .modal-header, [data-risk-review] > .modal-header { flex-wrap: nowrap; align-items: flex-start; }
+.risk-modal > .modal-header > div { min-width: 0; }
+.risk-modal > .modal-header .icon-button, .risk-method > .modal-header .icon-button { flex-shrink: 0; }
+.risk-feedback { flex: 1 0 100%; max-height: 120px; overflow: auto; padding: 8px 10px; background: var(--panel-soft); border-left: 3px solid var(--muted); color: var(--ink-soft); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.risk-modal > .modal-body, .risk-method > .modal-body, [data-risk-review] > .modal-body { flex: 1 1 auto; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
+.risk-modal :is(h2,h3,p,li,label,summary,dt,dd,.eyebrow),
+.risk-method :is(h2,h3,p,li,a,dt,dd), [data-risk-review] :is(h2,p,label) { overflow-wrap: anywhere; }
 .risk-form-layout { display: grid; grid-template-columns: minmax(0,1.45fr) minmax(260px,1fr); gap: 26px; align-items: start; }
-.risk-questions { border: 0; margin: 0; padding: 0; display: grid; gap: 18px; min-width: 0; }
+.risk-form-layout > * { min-width: 0; max-width: 100%; }
+.risk-questions { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: 18px; min-width: 0; width: 100%; }
+.risk-questions > * { min-width: 0; }
 .risk-questions legend { margin-bottom: 16px; font-size: 16px; font-weight: 650; }
 .risk-questions .control { grid-column: 1 / -1; }
 .risk-questions textarea { min-height: 96px; resize: vertical; }
@@ -103,23 +121,25 @@ progress::-webkit-progress-value { background: #267852; }
 .risk-scope-fields { display: grid; gap: 14px; padding: 14px 0; }
 .risk-result-item { padding: 0 0 22px; margin-bottom: 22px; border-bottom: 1px solid var(--line); }
 .risk-result-item > h3:first-child { font-size: 17px; }
-.risk-result { position: static; }
 .risk-questions select { max-width: 100%; width: 100%; }
-.risk-result { position: sticky; top: 0; padding: 22px 0 22px 22px; border-left: 1px solid var(--line); font-size: 13px; min-width: 0; }
+.risk-result { position: static; padding: 0 0 22px 22px; border-left: 1px solid var(--line); font-size: 13px; min-width: 0; }
 .risk-result h3 { font-size: 22px; line-height: 1.3; margin: 12px 0; }
 .risk-result ul { padding-left: 18px; display: grid; gap: 8px; color: var(--ink-soft); }
-.risk-score { display: flex; align-items: center; gap: 16px; margin-top: 14px; }
+.risk-score { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 14px; }
 .risk-score strong { font-size: 44px; font-weight: 650; line-height: 1; }
 .risk-score small { font-size: 16px; color: var(--muted); font-weight: 400; }
-.risk-score-table { width: 100%; margin: 12px 0; }
-.risk-score-table td { padding: 7px 3px; font-size: 11px; }
-.risk-score-table th { padding: 7px 3px; font-size: 11px; }
+.risk-score-table { width: 100%; min-width: 0; table-layout: fixed; margin: 12px 0; }
+.risk-score-table td, .risk-score-table th { padding: 7px 4px; font-size: 11px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+.risk-score-table th { position: static; }
+.risk-score-table th:first-child { width: calc(100% - 156px); }
+.risk-score-table th:not(:first-child) { width: 52px; }
+.risk-selected-description { display: none; }
 .risk-result summary { cursor: pointer; font-weight: 600; color: #176847; }
 .risk-history { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 16px; }
 .risk-history-row { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 14px; padding: 14px 0; border-bottom: 1px solid var(--line); }
-.risk-history-row > div { flex: 1 1 200px; }
+.risk-history-row > div { flex: 1 1 200px; min-width: 0; }
 .risk-history-row span { display: block; font-size: 12px; color: var(--muted); }
-.risk-history-row p { flex: 1 1 250px; margin: 0; font-size: 13px; }
+.risk-history-row p { flex: 1 1 250px; min-width: 0; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .risk-notice { font-size: 13px; padding: 14px 16px; margin: 12px 0; border-left: 3px solid #a7761c; background: #fff8e9; color: #654f22; }
 .risk-check { display: flex; align-items: center; gap: 10px; margin: 18px 0; font-size: 14px; }
 .risk-check input { width: 18px; height: 18px; min-height: 18px; accent-color: #267852; }
@@ -132,6 +152,8 @@ progress::-webkit-progress-value { background: #267852; }
 .risk-ficha-item .badge { white-space: normal; }
 .risk-method { width: min(900px,96vw); }
 .risk-method p, .risk-method li { font-size: 14px; line-height: 1.6; }
+.risk-method dd { margin: 4px 0 16px; }
+.risk-method dt { font-weight: 600; }
 @media (max-width: 1200px) {
   .executive-kpis { grid-template-columns: repeat(3,minmax(0,1fr)); }
   .insight-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
@@ -148,6 +170,8 @@ progress::-webkit-progress-value { background: #267852; }
   .executive-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
 @media (max-width: 640px) {
+  .risk-selected-description { display: block; margin-top: 2px; color: var(--ink-soft); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+  .risk-selected-description:empty { display: none; }
   .sidebar { position: static; height: auto; padding: 12px 14px; gap: 10px; }
   .brand { min-height: 42px; padding-bottom: 10px; }
   .nav-list { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 4px; padding-bottom: 3px; }

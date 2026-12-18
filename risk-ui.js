@@ -135,7 +135,12 @@ function renderEvaluaciones() {
 }
 
 function riskSelect(label, name, options, value, required = true) {
-  return '<div class="control"><label for="risk-' + name + '">' + label + '</label><select id="risk-' + name + '" name="' + name + '" ' + (required ? 'required' : '') + '><option value="">Seleccionar</option>' + options.map(([key, text]) => '<option value="' + escapeHtml(key) + '" ' + (String(value) === String(key) ? 'selected' : '') + '>' + escapeHtml(text) + '</option>').join('') + '</select></div>';
+  const selectedText = options.find(([key]) => String(value) === String(key))?.[1] || '';
+  return '<div class="control"><label for="risk-' + name + '">' + label + '</label><select id="risk-' + name + '" name="' + name + '" ' + (required ? 'required' : '') + '><option value="">Seleccionar</option>' + options.map(([key, text]) => '<option value="' + escapeHtml(key) + '" ' + (String(value) === String(key) ? 'selected' : '') + '>' + escapeHtml(text) + '</option>').join('') + '</select><span class="risk-selected-description">' + escapeHtml(selectedText) + '</span></div>';
+}
+
+function riskTextArea(label, name, value = '') {
+  return '<div class="control"><label for="risk-' + escapeHtml(name) + '">' + escapeHtml(label) + '</label><textarea id="risk-' + escapeHtml(name) + '" name="' + escapeHtml(name) + '" rows="3">' + escapeHtml(value) + '</textarea></div>';
 }
 
 function readRiskInput(form, kind = 'maintenance') {
@@ -200,16 +205,19 @@ function renderRiskScope(equipment, kind, editable, expanded) {
   const plan = riskPlan(equipment, kind, latest);
   const options = equipment.plans.filter((p) => !isMaintenanceExemptionService(p.type) && (kind === 'maintenance' ? isMaintenanceService(p.type) : kind === 'verification' ? /verifica|monitoreo/i.test(p.type) : kind === 'calibration' ? /calibr/i.test(p.type) : p.type === config.service));
   const prefix = kind + '_';
+  const evidence = String(input.evidence || '');
+  const contextPrefix = input.context ? input.context + '\n' : '';
+  const specificEvidence = contextPrefix && evidence.startsWith(contextPrefix) ? evidence.slice(contextPrefix.length).trim() : evidence;
   return '<details class="risk-scope" ' + (expanded ? 'open' : '') + '><summary>' + config.label + '</summary><div class="risk-scope-fields">'
     + (kind === 'verification' ? '<div class="risk-notice">Obligatorio para todos los equipos: verificar antes de cada uso. Un control semanal u otro control periódico es adicional.</div>'
       + riskSelect('Control adicional por procedimiento', prefix + 'additionalCheck', [['risk','Según evaluación de riesgo'],['weekly','Semanal adicional obligatorio']], input.additionalCheck || 'risk')
       : riskSelect('¿Aplica esta disciplina?', prefix + 'applicable', [['yes','Sí'],['no','No aplica; justificar técnicamente']], input.applicable))
     + riskSelect('¿Existe un intervalo máximo obligatorio?', prefix + 'requirement', [['unknown','Por confirmar'],['none','Revisado: no se identificó un máximo obligatorio'],['required','Sí, existe un máximo documentado']], input.requirement)
     + field('Máximo permitido (' + (config.unit === 'days' ? 'días del control adicional' : 'meses') + ')', prefix + 'maxInterval', input.maxInterval || '', 'number')
-    + field('Referencia fabricante / método / requisito interno', prefix + 'requirementRef', input.requirementRef || '')
-    + field('Evidencia específica / procedimiento de aceptación', prefix + 'evidence', input.context ? input.evidence.slice(input.context.length).trim() : input.evidence || '')
-    + field('Referencia de ciclos conformes de esta disciplina', prefix + 'historyRef', input.historyRef || '')
-    + (kind === 'verification' ? '' : field('Justificación y evidencia de no aplicabilidad', prefix + 'exemptionEvidence', input.exemptionEvidence || ''))
+    + riskTextArea('Referencia fabricante / método / requisito interno', prefix + 'requirementRef', input.requirementRef || '')
+    + riskTextArea('Evidencia específica / procedimiento de aceptación', prefix + 'evidence', specificEvidence)
+    + riskTextArea('Referencia de ciclos conformes de esta disciplina', prefix + 'historyRef', input.historyRef || '')
+    + (kind === 'verification' ? '' : riskTextArea('Justificación y evidencia de no aplicabilidad', prefix + 'exemptionEvidence', input.exemptionEvidence || ''))
     + riskSelect('Servicio vinculado del plan maestro', prefix + 'plan_type', [['','Nuevo: ' + config.service], ...options.map((p) => [p.type, p.type])], latest?.plan_type || (plan && !isMaintenanceExemptionService(plan.type) ? plan.type : ''), false)
     + (plan && isMaintenanceService(plan.type) && /calibr/i.test(plan.type) ? '<div class="risk-notice">Servicio combinado: una frecuencia aplicada afecta calibración y mantenimiento. Separa las reglas si necesitas intervalos distintos.</div>' : '')
     + '</div></details>';
@@ -348,7 +356,13 @@ document.addEventListener('click', async (event) => {
 document.addEventListener('input', (event) => {
   if (event.target.id === 'riskSearch') { riskUi.search = event.target.value; riskUi.page = 1; renderRiskRows(); }
   const form = event.target.closest('[data-risk-form]');
-  if (form) $('#riskLiveResult').innerHTML = renderUnifiedRiskResults(form);
+  if (form) {
+    if (event.target.matches('select')) {
+      const description = event.target.closest('.control')?.querySelector('.risk-selected-description');
+      if (description) description.textContent = event.target.value ? event.target.selectedOptions[0]?.textContent || '' : '';
+    }
+    $('#riskLiveResult').innerHTML = renderUnifiedRiskResults(form);
+  }
 });
 document.addEventListener('change', (event) => {
   if (event.target.id === 'riskArea') riskUi.area = event.target.value;
