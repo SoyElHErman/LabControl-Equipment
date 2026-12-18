@@ -67,6 +67,15 @@ Los registros HG-RISK-1 no se modifican y mantienen su cálculo histórico. Para
 verificación antigua se exige la nueva política. Al recuperar respuestas anteriores contradictorias,
 el criterio queda vacío para revisión humana. No se selecciona una respuesta arbitrariamente.
 
+`operations/backfill-risk-from-maintenance.sql` permite reutilizar el cuestionario más reciente
+de mantenimiento para generar únicamente las disciplinas faltantes. Conserva la evaluación original,
+registra su ID como procedencia y deja requisitos/aplicabilidad específicos pendientes de revisión;
+no copia aprobaciones ni evidencia técnica entre disciplinas. Ejecutar con un actor autorizado
+mediante `psql -v actor_id=<UUID> -f operations/backfill-risk-from-maintenance.sql`.
+La operación es transaccional e idempotente, y comprueba que no cambien el inventario, los planes,
+la bitácora ni las evaluaciones preexistentes. La cobertura integral reconoce respuestas comunes
+también cuando proceden de una evaluación histórica, sin exigir reescribirla en un nuevo lote.
+
 Migración: `20261218145030_unified_equipment_assessment.sql`. Prueba transaccional adicional:
 `tests/unified-risk-database.sql`. La migración no cambia frecuencias, fechas ni evaluaciones previas.
 

@@ -73,7 +73,9 @@ function renderRiskOverview(equipments = state.equipments) {
   const stats = riskStats(equipments);
   const profiles = equipments.filter((equipment) => {
     const rows = Object.keys(Risk.kinds).map((kind) => latestRisk(equipment.id, kind));
-    return rows.every((row) => row?.batch_id && row.batch_id === rows[0].batch_id);
+    if (rows.some((row) => !row)) return false;
+    const questionnaire = (row) => JSON.stringify(Risk.questions.map((question) => row.input.answers?.[question.id]));
+    return rows.every((row) => questionnaire(row) === questionnaire(rows[0]));
   }).length;
   return '<div class="risk-coverage"><div><span class="eyebrow">Control de frecuencias</span><h3>' + profiles + ' de ' + equipments.length + ' equipos con evaluación integral</h3>'
     + '<p>' + (stats.total - stats.pending) + ' resultados registrados · ' + stats.differences + ' diferencias · ' + stats.aligned + ' aprobados y alineados</p></div>'
@@ -162,6 +164,7 @@ function riskHistoryRow(item, editable) {
   return '<div class="risk-history-row"><div><strong>' + Risk.kinds[item.kind].label + ' · ' + (item.status === 'approved' ? 'Aprobada' : 'Evaluación registrada') + '</strong>'
     + '<span>' + escapeHtml(new Date(item.created_at).toLocaleString('es-CL')) + ' · ' + escapeHtml(state.users.find((user) => user.id === item.created_by)?.name || 'Usuario registrado') + '</span>'
     + (approval ? '<span>Aprobó: ' + escapeHtml(approval) + ' · ' + escapeHtml(new Date(item.approved_at).toLocaleString('es-CL')) + '</span>' : '') + '</div>'
+    + (item.input.source_maintenance_assessment_id ? '<p>Recomendación generada desde el cuestionario de mantenimiento. Requisitos y evidencia de esta disciplina pendientes de revisión.</p>' : '')
     + '<p>' + escapeHtml(decision ? Risk.resultLabel(decision) + ' · ' + (item.applied_at ? 'Aplicada al plan' : 'Sin cambiar el plan') + ' · ' + decision.reason : 'Pendiente de aprobación') + '</p>'
     + '<button class="action-button compact secondary" type="button" data-action="risk-history-detail" data-id="' + item.id + '">Ver evidencia</button>'
     + (editable && item.status === 'submitted' ? '<button class="action-button compact secondary" type="button" data-action="risk-review" data-id="' + item.id + '">Revisar / aprobar</button>' : '') + '</div>';
