@@ -45,7 +45,32 @@ aparecen como pendientes; no se infieren respuestas desde la frecuencia existent
 5. La aplicación se realiza en una transacción. Si el plan cambió desde la evaluación, se requiere
    una nueva revisión. Las tareas ya agendadas no se reprograman; los eventos históricos no cambian.
 
-### Política HG-RISK-2 (Vigente)
+### Verificación HG-RISK-3 y Reportes Privados
+
+Desde el 23-12-2026 la matriz de verificación usa HG-RISK-3: mensual (30 días), semanal (7 días)
+o diaria (1 día). No impone control antes de cada uso. Sugiere 30/7/7/1 días según riesgo;
+impacto alto sugiere diario. El evaluador elige y fundamenta cualquier intervalo menos estricto
+que la sugerencia. Nunca puede superar requisitos obligatorios documentados. Administradores y
+editores aprueban y aplican expresamente; los borradores no cambian las frecuencias vigentes.
+HG-RISK-1/2 conservan su cálculo y decisiones originales. Las otras tres disciplinas siguen HG-RISK-2.
+
+Migraciones: `20261223120000_calendar_verification_reports.sql` y
+`20261223121500_report_explicit_privileges.sql`, aditivas y sin actualizar filas reales.
+El plan guarda la frecuencia calendario y `before_each_use=false` al aplicar HG-RISK-3.
+Editar un plan histórico sin cambiar su frecuencia conserva su bandera anterior.
+
+La lista de equipos incluye una columna ordenable de mantenimiento preventivo y el último reporte.
+Desde la ficha: **Reportes de servicio > Adjuntar reporte**. Admite PDF/JPG/PNG hasta 20 MB;
+se verifica la firma del archivo, sin aceptar HTML disfrazado. `equipment-reports.js` separa
+presentación, carga y almacenamiento. La tabla `equipment_reports` conserva versiones anteriores;
+el último se determina por fecha del reporte y fecha de carga. Adjuntar no cambia planes ni costos.
+El bucket `equipment-reports` es privado: usuarios habilitados pueden consultar, administradores
+y editores adjuntar. Cada apertura firma un enlace de 5 minutos. No se almacenan enlaces públicos.
+La base exige que el objeto exista y coincida en propietario, tamaño y MIME; no concede edición
+ni borrado de metadatos ni borrado de objetos ya referenciados. La limpieza de archivos huérfanos
+usa exclusivamente la API de Storage. Pruebas: `tests/calendar-reports-database.sql` (ROLLBACK).
+
+### Política Histórica HG-RISK-2
 
 Las cuatro disciplinas tienen matrices independientes (`HG-MATRIX-1`), con preguntas adaptadas
 a mantenimiento, verificación, calibración y calificación. Las dimensiones, pesos y fórmula de

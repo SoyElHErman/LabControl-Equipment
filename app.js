@@ -898,7 +898,7 @@ function planToRow(equipmentId, plan) {
     frequency_months: Number(plan.frequencyMonths || 12),
     frequency_days: plan.frequencyDays || null,
     is_suspended: false,
-    before_each_use: Boolean(plan.beforeEachUse || /verifica/i.test(plan.type)),
+    before_each_use: Boolean(plan.beforeEachUse),
     next_due: plan.nextDue || null,
     last_done: plan.lastDone || null,
     cost: Number(plan.cost || 0),
@@ -1004,7 +1004,7 @@ async function loadRemoteState() {
   }
 
   const canSeeInvites = currentProfile.access_level === "admin";
-  const [profiles, invites, equipmentRows, planRows, eventRows, typeRows, eventTypeRows, budgetRows, riskData] = await Promise.all([
+  const [profiles, invites, equipmentRows, planRows, eventRows, typeRows, eventTypeRows, budgetRows, riskData, reportData] = await Promise.all([
     supabaseClient.from("profiles").select("id,email,name,initials,job_role,area,access_level,is_active").order("name"),
     canSeeInvites
       ? supabaseClient.from("app_user_invites").select("id,email,name,initials,job_role,area,access_level,status").neq("status", "accepted").order("created_at", { ascending: false })
@@ -1015,7 +1015,7 @@ async function loadRemoteState() {
     supabaseClient.from("equipment_type_catalog").select("name").eq("is_active", true).order("sort_order").order("name"),
     supabaseClient.from("event_type_catalog").select("name").eq("is_active", true).order("sort_order").order("name"),
     supabaseClient.from("labcontrol_budgets").select("budget_year,annual_budget,currency,allocation_method,notes").order("budget_year", { ascending: false }),
-    loadRiskRows()
+    loadRiskRows(), loadEquipmentReports()
   ]);
 
   const profileData = requireSupabaseResponse(profiles);
@@ -1054,6 +1054,8 @@ async function loadRemoteState() {
     events: eventData.map(rowToEvent),
     riskAssessments: riskData.rows,
     riskDrafts: riskData.drafts || [],
+    equipmentReports: reportData.rows,
+    reportsError: reportData.error,
     riskError: riskData.error,
     ui: storedUi.ui || storedUi
   });
@@ -1783,7 +1785,7 @@ function equipmentFrequencyValues(equipment) {
 }
 
 function planFrequencyLabel(plan) {
-  if (plan.beforeEachUse || /verifica/i.test(plan.type)) return "Antes de cada uso" + (plan.nextDue || plan.frequencyDays ? " + " + (plan.frequencyDays ? window.LabRisk.intervalLabel(plan.frequencyDays, "days") : formatFrequency(plan.frequencyMonths)) + " adicional" : "");
+  if (plan.beforeEachUse) return "Antes de cada uso" + (plan.nextDue || plan.frequencyDays ? " + " + (plan.frequencyDays ? window.LabRisk.intervalLabel(plan.frequencyDays, "days") : formatFrequency(plan.frequencyMonths)) + " adicional" : "");
   return isMaintenanceExemptionService(plan.type) ? "No requiere" : plan.frequencyDays
     ? window.LabRisk.intervalLabel(plan.frequencyDays, "days") : formatFrequency(plan.frequencyMonths);
 }
@@ -1796,8 +1798,8 @@ function advancePlanDate(date, plan) {
 function planFrequencyOptions(plan) {
   const verification = plan.beforeEachUse || /verifica/i.test(plan.type);
   const value = plan.beforeEachUse && !plan.nextDue && !plan.frequencyDays ? "use" : plan.frequencyDays ? `d:${plan.frequencyDays}` : String(plan.frequencyMonths || 12);
-  const options = [...new Set([...(verification ? ["use", "d:1", "d:7"] : ["d:1", "d:7", "d:14", "d:30", "1", "3", "6", "12", "24", "36"]), value])];
-  return renderOptions(options, value, (item) => item === "use" ? "Antes de cada uso (sin control periódico adicional)" : item.startsWith("d:") ? window.LabRisk.intervalLabel(Number(item.slice(2)), "days") + (verification ? " adicional" : "") : formatFrequency(item));
+  const options = [...new Set([...(verification ? ["d:30", "d:7", "d:1", ...(plan.beforeEachUse ? ["use"] : [])] : ["d:1", "d:7", "d:14", "d:30", "1", "3", "6", "12", "24", "36"]), value])];
+  return renderOptions(options, value, (item) => item === "use" ? "Antes de cada uso (criterio histórico)" : item.startsWith("d:") ? window.LabRisk.intervalLabel(Number(item.slice(2)), "days") : formatFrequency(item));
 }
 
 function equipmentFrequencyOptions() {
@@ -2958,17 +2960,18 @@ function renderEquipos(options = {}) {
           <tr>
             ${renderEquipmentSortHeader("Equipo", "name")}
             ${renderEquipmentSortHeader("Tipo", "type")}
-            ${renderEquipmentSortHeader("Frecuencia", "frequency")}
+            ${renderEquipmentSortHeader("Frecuencias de servicios", "frequency")}
+            ${renderEquipmentSortHeader("Mantención preventiva", "preventiveFrequency")}
             ${renderEquipmentSortHeader("Modelo / Serie", "model")}
             ${renderEquipmentSortHeader("Estado", "status")}
             ${renderEquipmentSortHeader("Próximo vencimiento", "nextDue")}
             ${renderEquipmentSortHeader("Valor", "value", "right")}
-            <th class="right">Acciones</th>
+            <th>Último reporte</th><th class="right">Acciones</th>
           </tr>
         </thead>
         <tbody>
           ${filtered.length ? filtered.map(renderEquipmentRow).join("") : `
-            <tr><td colspan="8">${emptyState("No hay equipos que coincidan con los filtros.")}</td></tr>
+            <tr><td colspan="10">${emptyState("No hay equipos que coincidan con los filtros.")}</td></tr>
           `}
         </tbody>
       </table>
@@ -3039,6 +3042,10 @@ function getFilteredEquipments() {
 
 function equipmentSortValue(equipment, key) {
   const nextPlan = getSoonestPlan(equipment);
+  if (key === "preventiveFrequency") {
+    const plans = (equipment.plans || []).filter((plan) => isMaintenanceService(plan.type));
+    return hasMaintenanceExemption(equipment) ? 0 : plans.length ? Math.min(...plans.map((p) => p.frequencyDays || p.frequencyMonths * 365 / 12)) : Infinity;
+  }
   if (key === "frequency") {
     const frequencies = (equipment.plans || []).filter((plan) => !isMaintenanceExemptionService(plan.type)).map((plan) => plan.beforeEachUse && !plan.nextDue && !plan.frequencyDays ? Infinity : plan.frequencyDays || Number(plan.frequencyMonths || Infinity) * 365 / 12);
     return frequencies.length ? Math.min(...frequencies) : Infinity;
@@ -3094,6 +3101,7 @@ function renderEquipmentRow(equipment) {
       </td>
       <td>${escapeHtml(equipment.type)}</td>
       <td>${equipmentFrequencyBadges(equipment)}</td>
+      <td>${preventiveFrequencyMarkup(equipment)}</td>
       <td>
         ${escapeHtml(equipment.manufacturer)} ${escapeHtml(equipment.model)}
         <span class="row-sub">Serie ${escapeHtml(equipment.serial)}</span>
@@ -3113,6 +3121,7 @@ function renderEquipmentRow(equipment) {
             : `<span class="row-sub"><span class="badge danger">Sin planificación</span></span>`}
       </td>
       <td class="right nowrap">${formatMoney(equipment.commercialValue)}</td>
+      <td>${equipmentLatestReportMarkup(equipment.id)}</td>
       <td>
         <div class="table-actions">
           <button class="table-action secondary" type="button" title="Ver detalle" data-action="select-equipment" data-id="${escapeHtml(equipment.id)}">${icon("eye")}</button>
@@ -3246,6 +3255,7 @@ function renderEquipmentDetail(equipment) {
           </div>
         </section>
 
+        ${renderEquipmentReports(equipment)}
         ${renderRiskFicha(equipment)}
         ${renderEquipmentMaintenanceHistory(equipment)}
       </div>
@@ -4679,7 +4689,7 @@ function suggestedAssetTag() {
 }
 
 function defaultPlanForService(type = "Mantenimiento proveedor", provider = "") {
-  if (/verifica/i.test(type)) return { type, frequencyMonths: 12, frequencyDays: null, beforeEachUse: true, nextDue: "", lastDone: "", cost: 0, provider, contract: "" };
+  if (/verifica/i.test(type)) return { type, frequencyMonths: 12, frequencyDays: 30, beforeEachUse: false, nextDue: "", lastDone: "", cost: 0, provider, contract: "" };
   if (isMaintenanceExemptionService(type)) {
     return {
       type: NO_MAINTENANCE_SERVICE,
@@ -4903,7 +4913,7 @@ async function saveEquipmentForm(form) {
       type,
       frequencyMonths: exempt || data[`plan_${index}_frequency`] === "use" || String(data[`plan_${index}_frequency`]).startsWith("d:") ? 12 : Number(data[`plan_${index}_frequency`] || 12),
       frequencyDays: !exempt && String(data[`plan_${index}_frequency`]).startsWith("d:") ? Number(data[`plan_${index}_frequency`].slice(2)) : null,
-      beforeEachUse: !exempt && (data[`plan_${index}_frequency`] === "use" || /verifica/i.test(type)),
+      beforeEachUse: !exempt && (data[`plan_${index}_frequency`] === "use" || Boolean(previousPlan?.beforeEachUse && data[`plan_${index}_frequency`] === (previousPlan.frequencyDays ? `d:${previousPlan.frequencyDays}` : String(previousPlan.frequencyMonths || 12)))),
       nextDue: exempt || data[`plan_${index}_frequency`] === "use" ? "" : data[`plan_${index}_nextDue`],
       lastDone: exempt ? "" : data[`plan_${index}_lastDone`] || previousPlan?.lastDone || "",
       cost: exempt ? 0 : Number(data[`plan_${index}_cost`] || 0),
@@ -5225,7 +5235,7 @@ async function savePlanForm(form) {
     type,
     frequencyMonths: exempt || data.frequencyMonths === "use" || String(data.frequencyMonths).startsWith("d:") ? 12 : Number(data.frequencyMonths || 12),
     frequencyDays: !exempt && String(data.frequencyMonths).startsWith("d:") ? Number(data.frequencyMonths.slice(2)) : null,
-    beforeEachUse: !exempt && (data.frequencyMonths === "use" || /verifica/i.test(type)),
+    beforeEachUse: !exempt && (data.frequencyMonths === "use" || Boolean(getPlanFor(equipment, originalType)?.beforeEachUse && data.frequencyMonths === (getPlanFor(equipment, originalType).frequencyDays ? `d:${getPlanFor(equipment, originalType).frequencyDays}` : String(getPlanFor(equipment, originalType).frequencyMonths || 12)))),
     nextDue: exempt || data.frequencyMonths === "use" ? "" : data.nextDue,
     lastDone: exempt ? "" : data.lastDone || "",
     cost: exempt ? 0 : Number(data.cost || 0),
@@ -5760,6 +5770,7 @@ function equipmentExportData() {
         "Fecha valorización": equipment.commercialValueDate || "",
         "Proveedor de marca": equipment.provider || "",
         "Frecuencia(s)": equipmentFrequencyValues(equipment).join(", ") || "Sin plan",
+        "Frecuencia mantenimiento preventivo": hasMaintenanceExemption(equipment) ? "No requiere mantenimiento" : (equipment.plans || []).filter((plan) => isMaintenanceService(plan.type)).map(planFrequencyLabel).join(", ") || "Sin definir",
         "Próximo servicio": nextPlan?.type || (hasMaintenanceExemption(equipment) ? NO_MAINTENANCE_SERVICE : "Sin plan"),
         "Próximo vencimiento": nextPlan?.nextDue || "",
         "Cantidad de planes": (equipment.plans || []).length,

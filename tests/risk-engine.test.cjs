@@ -85,3 +85,21 @@ test('Historical HG-RISK-1 results keep their original meaning', () => {
   assert.equal(previous.beforeEachUse, undefined);
   assert.equal(Risk.calculate('verification', input()).value, null);
 });
+
+test('Calendar verification offers monthly, weekly and daily without forcing pre-use', () => {
+  for (const days of [30,7,1]) {
+    const result = Risk.calculate('verification', { ...input(), verificationPolicy: 'calendar-v3', verificationFrequency: String(days) });
+    assert.equal(result.version, 'HG-RISK-3'); assert.equal(result.value, days);
+    assert.equal(result.beforeEachUse, false); assert.equal(result.approvable, true);
+    assert.doesNotMatch(result.label, /Antes de cada uso/);
+  }
+  for (const days of ['',14,60]) assert.equal(Risk.calculate('verification', { ...input(), verificationPolicy: 'calendar-v3', verificationFrequency: days }).approvable, false);
+});
+test('A less strict selection needs justification and cannot exceed documented limits', () => {
+  const data = { ...input(5), verificationPolicy: 'calendar-v3', verificationFrequency: '30' };
+  assert.equal(Risk.calculate('verification', data).approvable, false);
+  data.frequencyReason = 'Control semanal de referencia y tendencia documentada estable.';
+  assert.equal(Risk.calculate('verification', data).approvable, true);
+  assert.equal(Risk.calculate('verification', { ...data, requirement: 'required', requirementRef: 'Procedimiento controlado', maxInterval: '7' }).approvable, false);
+  assert.equal(Risk.calculate('verification', input(), 'HG-RISK-2').beforeEachUse, true);
+});

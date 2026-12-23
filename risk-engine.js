@@ -61,8 +61,23 @@
     return { complete: true, approvable: !blockers.length, score, band, risk: ['Bajo', 'Moderado', 'Alto', 'Muy alto'][band], value, unit: config.unit, mode, reasons, blockers, contributions,
       version: 'HG-RISK-1', label: mode === 'none' ? 'No aplica · justificado' : intervalLabel(value, config.unit) };
   }
-  function calculate(kind, input, policyVersion = version) {
+  function calculate(kind, input, policyVersion = input.verificationPolicy === 'calendar-v3' ? 'HG-RISK-3' : version) {
     const result = calculateV1(kind, input);
+    if (kind === 'verification' && policyVersion === 'HG-RISK-3') {
+      result.version = 'HG-RISK-3'; result.beforeEachUse = false; result.mode = 'periodic';
+      if (!result.complete) return result;
+      const suggested = input.answers.impact >= 4 ? 1 : [30,7,7,1][result.band];
+      const chosen = Number(input.verificationFrequency);
+      result.suggestedValue = suggested; result.value = [1,7,30].includes(chosen) ? chosen : suggested;
+      if (![1,7,30].includes(chosen)) result.blockers.push('Selecciona verificación mensual, semanal o diaria.');
+      if (chosen > suggested && String(input.frequencyReason || '').trim().length < 10) result.blockers.push('Justifica técnicamente una frecuencia menos estricta que la sugerida (mínimo 10 caracteres).');
+      if (input.requirement === 'required' && chosen > Number(input.maxInterval)) result.blockers.push('La frecuencia seleccionada supera el máximo obligatorio documentado.');
+      if (input.applicable !== 'yes') result.blockers.push('Selecciona una frecuencia de verificación aplicable.');
+      result.approvable = result.blockers.length === 0;
+      result.label = intervalLabel(result.value, 'days');
+      result.reasons = ['Sugerencia por riesgo: ' + intervalLabel(suggested, 'days') + '. Frecuencia elegida: ' + result.label + '.', 'No se exige control antes de cada uso por defecto. Prevalecen requisitos del fabricante y procedimiento.'];
+      return result;
+    }
     if (policyVersion === 'HG-RISK-1') {
       if (kind === 'verification' && result.complete) {
         const value = [30, 7, 1, 1][result.band];

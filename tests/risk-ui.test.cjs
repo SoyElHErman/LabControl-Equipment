@@ -9,7 +9,7 @@ const artifacts = path.join(root, 'test-artifacts');
 
 function browserFixture({ role = 'editor', count = 2, riskError = false } = {}) {
   const profile = { id: '11111111-1111-4111-8111-111111111111', name: 'Usuario de prueba', email: 'fixture@example.invalid', access_level: role, is_active: true };
-  const tables = { profiles: [profile], app_user_invites: [], equipment_type_catalog: [{ name: 'HPLC' }], event_type_catalog: [], labcontrol_budgets: [], equipment_events: [], equipment_risk_assessments: [], equipment_risk_drafts: [],
+  const tables = { profiles: [profile], app_user_invites: [], equipment_type_catalog: [{ name: 'HPLC' }], event_type_catalog: [], labcontrol_budgets: [], equipment_events: [], equipment_reports: [], equipment_risk_assessments: [], equipment_risk_drafts: [],
     equipments: Array.from({ length: count }, (_, i) => ({ id: 'fixture-' + i, asset_tag: 'LAB-' + i, name: 'Equipo cromatografico de prueba ' + i, type: 'HPLC', location: 'Quimica', owner_name: profile.name, manufacturer: 'Fabricante', provider: 'Proveedor', serial: 'SER-' + i, model: 'Muestra', status: 'Operativo', criticality: 'Alta', acquisition_date: '2020-01-01', commercial_value: 12000000 })),
     service_plans: Array.from({ length: count }, (_, i) => ({ equipment_id: 'fixture-' + i, service_type: 'Calibración/Mantención', frequency_months: 12, next_due: '2027-01-10', last_done: '2026-01-10', cost: 400000, is_suspended: false, provider: 'Proveedor' })) };
   if (role !== 'admin') tables.profiles.push({ ...profile, id: '22222222-2222-4222-8222-222222222222', access_level: 'admin' });
@@ -18,7 +18,7 @@ function browserFixture({ role = 'editor', count = 2, riskError = false } = {}) 
     auth: { async getSession() { return { data: { session: { user: { id: profile.id } } } }; }, onAuthStateChange() {}, async signOut() {} },
     from(table) {
       const filters = []; let range; let single = false;
-      const query = { select() { return query; }, order() { return query; }, eq(key, value) { filters.push((row) => row[key] === value); return query; }, neq(key, value) { filters.push((row) => row[key] !== value); return query; }, range(a, b) { range = [a,b]; return query; }, maybeSingle() { single = true; return query; },
+      const query = { select() { return query; }, insert(payload) { tables[table].unshift({ ...payload, id: crypto.randomUUID(), created_at: new Date().toISOString() }); return query; }, order() { return query; }, eq(key, value) { filters.push((row) => row[key] === value); return query; }, neq(key, value) { filters.push((row) => row[key] !== value); return query; }, range(a, b) { range = [a,b]; return query; }, maybeSingle() { single = true; return query; },
         then(resolve) {
           if (riskError && table === 'equipment_risk_assessments') return Promise.resolve({ error: { message: 'Fixture unavailable' } }).then(resolve);
           let rows = (tables[table] || []).filter((row) => filters.every((filter) => filter(row)));
@@ -41,7 +41,7 @@ function browserFixture({ role = 'editor', count = 2, riskError = false } = {}) 
         if (d.submitted_revision === d.revision) return { data: d.submitted_id, error: null };
         const result = window.LabRisk.calculate(d.kind, d.input);
         if (!result.approvable) return { error: { message: 'Falta evidencia' } };
-        const row = { id: crypto.randomUUID(), equipment_id: d.equipment_id, kind: d.kind, input: d.input, result, policy_version: window.LabRisk.version, plan_type: d.plan_type, status: 'submitted', created_by: profile.id, created_at: new Date().toISOString() };
+        const row = { id: crypto.randomUUID(), equipment_id: d.equipment_id, kind: d.kind, input: d.input, result, policy_version: d.input.verificationPolicy === 'calendar-v3' ? 'HG-RISK-3' : window.LabRisk.version, plan_type: d.plan_type, status: 'submitted', created_by: profile.id, created_at: new Date().toISOString() };
         tables.equipment_risk_assessments.unshift(row); d.submitted_id = row.id; d.submitted_revision = d.revision;
         return { data: row.id, error: null };
       }
@@ -51,7 +51,7 @@ function browserFixture({ role = 'editor', count = 2, riskError = false } = {}) 
         return { data: row.id, error: null };
       }
       throw new Error('Unexpected RPC: ' + name);
-    }, storage: { from() { return {}; } }
+    }, storage: { from(bucket) { return { async upload(path) { return { data: { path }, error: null }; }, async remove() { return { data: [], error: null }; }, async createSignedUrl(path) { return { data: { signedUrl: window.LABCONTROL_CONFIG.supabaseUrl + '/storage/v1/object/sign/' + bucket + '/' + path + '?token=fixture' }, error: null }; } }; } }
   }; } };
 }
 
@@ -120,6 +120,53 @@ test('Independent matrices, editable drafts, current approval and responsive evi
     }
     await page.emulateMedia({ media: 'print' }); await page.pdf({ path: path.join(artifacts, 'assessment-evidence.pdf'), format: 'A4', printBackground: true }); await page.emulateMedia({ media: 'screen' });
     await page.locator('[data-action="risk-history-back"]').click(); await page.locator('#modalRoot [data-action="close-modal"]').first().click();
+    // Calendar verification is independent of the historical pre-use rule.
+    await page.evaluate(() => openRiskAssessment('fixture-0','verification'));
+    for (const name of ['use','redundancy','impact','wear','history','detection','environment','tolerance','changes']) await page.locator('[name="' + name + '"]').selectOption(name === 'history' ? '2' : '1');
+    await page.locator('[name="verification_verificationFrequency"]').selectOption('30');
+    await page.locator('[name="verification_requirement"]').selectOption('none');
+    await page.locator('[name="context"]').fill('Verificacion mensual documentada para este uso.');
+    assert.match(await page.locator('#riskLiveResult').innerText(), /Mensual/);
+    assert.doesNotMatch(await page.locator('#riskLiveResult').innerText(), /obligatorio.*antes de cada uso/i);
+    for (const width of [1440,390,320]) {
+      await page.setViewportSize({width,height:900});
+      await page.locator('.risk-modal .modal-body').evaluate((body) => { body.scrollTop=body.scrollHeight; });
+      assert.ok(await page.locator('.risk-modal .modal-body').evaluate((body) => body.scrollWidth<=body.clientWidth+1));
+      await page.screenshot({path:path.join(artifacts,'calendar-verification-'+width+'.png')});
+    }
+    await page.setViewportSize({width:1440,height:1000});
+    await page.locator('[data-action="risk-submit-draft"]').click(); await page.getByRole('button',{name:'Revisar propuesta enviada'}).waitFor();
+    assert.equal(await page.evaluate(() => window.__riskFixture.equipment_risk_assessments[0].policy_version), 'HG-RISK-3');
+    await page.getByRole('button',{name:'Revisar propuesta enviada'}).click();
+    assert.equal(await page.locator('[name="value"] option').count(), 4);
+    await page.locator('#modalRoot [data-action="close-modal"]').first().click();
+    // Report uploads do not save the equipment or rewrite its plan.
+    await page.locator('.nav-item[data-view="equipos"]').click();
+    await page.getByRole('button',{name:/Ordenar por Mantención preventiva/}).waitFor();
+    const originalPlans = await page.evaluate(() => JSON.stringify(window.__riskFixture.service_plans));
+    await page.locator('#equiposView [data-action="select-equipment"]').first().click();
+    await page.locator('[data-action="attach-equipment-report"]').click();
+    await page.locator('[name="report_file"]').setInputFiles({ name: 'reporte.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\nfixture report') });
+    await page.locator('[data-equipment-report-form] [type="submit"]').click();
+    await page.locator('.equipment-reports-section [data-action="open-equipment-report"]').waitFor();
+    assert.equal(await page.evaluate(() => window.__riskFixture.equipment_reports.length), 1);
+    assert.equal(await page.evaluate(() => JSON.stringify(window.__riskFixture.service_plans)), originalPlans);
+    await context.route('**/storage/v1/object/sign/equipment-reports/**', route => route.fulfill({contentType:'application/pdf',body:'%PDF-1.4\nfixture'}));
+    const popupPromise=page.waitForEvent('popup');
+    await page.locator('.equipment-reports-section [data-action="open-equipment-report"]').click();
+    const popup=await popupPromise;
+    await popup.waitForURL(/storage\/v1\/object\/sign\/equipment-reports\//); await popup.close();
+    for (const width of [1440,390]) {
+      await page.setViewportSize({width,height:1000});
+      await page.locator('.equipment-reports-section').scrollIntoViewIfNeeded();
+      await page.screenshot({path:path.join(artifacts,'equipment-reports-'+width+'.png')});
+    }
+    await page.evaluate(async () => {
+      let rejected = false;
+      try { await validateEquipmentReport(new File(['<html>invalid</html>'],'bad.pdf',{type:'application/pdf'})); } catch { rejected = true; }
+      if (!rejected) throw new Error('Invalid report accepted');
+    });
+    await page.locator('#modalRoot [data-action="close-modal"]').first().click();
     for (const view of ['equipos','calendario','bitacora','costos','proveedores','usuarios','configuracion','dashboard']) { await page.locator('.nav-item[data-view="' + view + '"]').click(); await page.locator('#' + view + 'View.active-view').waitFor(); }
     assert.deepEqual(errors, []); await context.close();
     for (const fixture of [{ role: 'viewer' },{ role: 'admin' },{ count: 0 },{ count: 1005 },{ riskError: true }]) {

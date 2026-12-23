@@ -51,7 +51,7 @@ function riskPlan(equipment, kind, assessment) {
 
 function riskComparison(equipment, kind, assessment) {
   if (!assessment) return { label: 'Sin evaluar', tone: 'neutral', status: 'pending' };
-  if (kind === 'verification' && assessment.policy_version !== Risk.version) return { label: 'Antes de cada uso · revisar evaluación anterior', tone: 'warning', status: 'review' };
+  if (kind === 'verification' && assessment.policy_version === 'HG-RISK-1') return { label: 'Evaluación histórica · revisar', tone: 'warning', status: 'review' };
   const result = Risk.calculate(kind, assessment.input, assessment.policy_version);
   if (!result.complete || !result.approvable) return { label: 'Falta evidencia', tone: 'warning', status: 'incomplete' };
   const plan = riskPlan(equipment, kind, assessment);
@@ -62,7 +62,7 @@ function riskComparison(equipment, kind, assessment) {
   const mode = decision?.mode || result.mode;
   const same = mode === 'before_use' ? plan?.beforeEachUse && !plan.nextDue && !plan.frequencyDays
     : none ? kind === 'maintenance' ? hasMaintenanceExemption(equipment) : !plan
-    : plan && !isMaintenanceExemptionService(plan.type) && (kind !== 'verification' || plan.beforeEachUse) && (unit === 'days' ? Number(plan.frequencyDays) === value : !plan.frequencyDays && plan.frequencyMonths === value);
+    : plan && !isMaintenanceExemptionService(plan.type) && (kind !== 'verification' || Boolean(plan.beforeEachUse) === Boolean(decision?.beforeEachUse ?? result.beforeEachUse)) && (unit === 'days' ? Number(plan.frequencyDays) === value : !plan.frequencyDays && plan.frequencyMonths === value);
   const overdue = assessment.review_due && daysUntil(assessment.review_due) < 0;
   if (overdue) return { label: 'Revisión vencida', tone: 'warning', status: 'review' };
   if (assessment.status !== 'approved') return { label: same ? 'Coincide · por aprobar' : 'Diferencia · por aprobar', tone: same ? 'info' : 'warning', status: same ? 'submitted' : 'difference' };
@@ -91,7 +91,7 @@ function renderRiskOverview(equipments = state.equipments) {
 
 function renderRiskFicha(equipment) {
   if (state.riskError) return '<section class="risk-ficha"><h2>Evaluación de frecuencias</h2><div class="risk-notice">' + escapeHtml(state.riskError) + '</div></section>';
-  return '<section class="risk-ficha"><div class="section-title"><h2>' + icon('shield') + ' Evaluación de frecuencias</h2></div><div class="risk-notice">Verificación obligatoria para todos los equipos: antes de cada uso. Los controles periódicos son adicionales, no sustitutos.</div><div class="risk-ficha-grid">'
+  return '<section class="risk-ficha"><div class="section-title"><h2>' + icon('shield') + ' Evaluación de frecuencias</h2></div><div class="risk-notice">Verificación configurable: mensual (30 días), semanal o diaria. Las aprobaciones históricas conservan su criterio hasta una nueva evaluación.</div><div class="risk-ficha-grid">'
     + Object.entries(Risk.kinds).map(([kind, config]) => {
       const assessment = latestRisk(equipment.id, kind);
       const comparison = riskComparison(equipment, kind, assessment);
@@ -121,7 +121,7 @@ function renderRiskRows() {
         const result = assessment && Risk.calculate(kind, assessment.input, assessment.policy_version);
         const comparison = riskComparison(eq, kind, assessment);
         const plan = riskPlan(eq, kind, assessment);
-        const current = plan ? isMaintenanceExemptionService(plan.type) ? 'No requiere' : planFrequencyLabel(plan) : kind === 'verification' ? 'Antes de cada uso · obligatorio' : 'Sin plan';
+        const current = plan ? isMaintenanceExemptionService(plan.type) ? 'No requiere' : planFrequencyLabel(plan) : 'Sin plan';
         const draft = (state.riskDrafts || []).find((row) => row.equipment_id === eq.id && row.kind === kind);
         return '<td><span class="risk-current">Vigente: ' + escapeHtml(current) + '</span><button type="button" class="risk-cell-button" data-action="assess-equipment" data-id="' + escapeHtml(eq.id) + '" data-kind="' + kind + '"><span class="badge ' + comparison.tone + '">' + comparison.label + '</span><span>'
           + (result?.complete ? result.score + '/100 · ' + escapeHtml(result.label) : canEditData() ? '+ Evaluar' : 'Sin evaluación') + '</span>' + (draft && draft.revision !== draft.submitted_revision ? '<small>Borrador en curso</small>' : '') + '</button></td>';
@@ -160,10 +160,11 @@ function readRiskInput(form, kind = 'maintenance') {
     requirement: value('requirement'), maxInterval: value('maxInterval'),
     requirementRef: value('requirementRef'), historyRef: value('historyRef'),
     exemptionEvidence: value('exemptionEvidence'), additionalCheck: value('additionalCheck') || 'risk',
+    ...(kind === 'verification' ? { verificationPolicy: 'calendar-v3', verificationFrequency: value('verificationFrequency'), frequencyReason: value('frequencyReason') } : {}),
     criterionEvidence: Object.fromEntries(Risk.questions.map((q) => [q.id, data['evidence_' + q.id] || '']))
   };
 }
-function riskResultHtml(kind, input, policyVersion = Risk.version) {
+function riskResultHtml(kind, input, policyVersion = input.verificationPolicy === 'calendar-v3' ? 'HG-RISK-3' : Risk.version) {
   const result = Risk.calculate(kind, input, policyVersion);
   if (!result.complete) return '<span class="eyebrow">Resultado preliminar</span><h3>Sin información suficiente</h3><p>' + (Risk.questions.length - result.missing.length) + ' de ' + Risk.questions.length + ' criterios respondidos.</p>';
   return '<span class="eyebrow">Recomendación · ' + escapeHtml(policyVersion) + '</span><div class="risk-score"><strong>' + result.score + '<small>/100</small></strong><span class="badge ' + ['success','info','warning','danger'][result.band] + '">' + result.risk + '</span></div><h3>' + escapeHtml(result.label) + '</h3><progress aria-label="Puntuación de riesgo" value="' + result.score + '" max="100"></progress>'
@@ -196,7 +197,7 @@ function openRiskHistoryDetail(id) {
   openModal('<div class="modal risk-method" role="dialog" aria-modal="true" aria-label="Evidencia de evaluación"><div class="modal-header"><h2>Evidencia registrada</h2><button class="icon-button secondary" type="button" data-action="close-modal" title="Cerrar">' + icon('x') + '</button></div><div class="modal-body">'
     + '<p><strong>' + escapeHtml(Risk.kinds[item.kind].label) + '</strong> · ' + escapeHtml(item.policy_version) + (item.input.matrixVersion ? ' · ' + escapeHtml(item.input.matrixVersion) : ' · Cuestionario histórico') + '</p><table class="risk-evidence-table"><thead><tr><th>Criterio</th><th>Respuesta y evidencia</th><th>Peso / puntos</th></tr></thead><tbody>'
     + questions.map((question) => '<tr><th scope="row">' + escapeHtml(question.label) + '</th><td>' + escapeHtml(question.options[item.input.answers[question.id] - 1] || 'Sin respuesta') + (item.input.criterionEvidence?.[question.id] ? '<p>' + escapeHtml(item.input.criterionEvidence[question.id]) + '</p>' : '') + '</td><td>' + question.weights[weightIndex] + ' / ' + ((item.input.answers[question.id] - 1) * question.weights[weightIndex]) + '</td></tr>').join('') + '</tbody></table>'
-    + '<h3>Fundamento</h3><p>' + escapeHtml(item.input.evidence) + '</p><p>Requisito: ' + escapeHtml(item.input.requirementRef || 'No identificado / por confirmar') + '</p><p>Historial: ' + escapeHtml(item.input.historyRef || 'Sin referencia') + '</p><p>No aplicabilidad: ' + escapeHtml(item.input.exemptionEvidence || 'No declarada') + '</p>'
+    + '<h3>Fundamento</h3><p>' + escapeHtml(item.input.evidence) + '</p>' + (item.input.frequencyReason ? '<p>Frecuencia elegida: ' + escapeHtml(item.input.frequencyReason) + '</p>' : '') + '<p>Requisito: ' + escapeHtml(item.input.requirementRef || 'No identificado / por confirmar') + '</p><p>Historial: ' + escapeHtml(item.input.historyRef || 'Sin referencia') + '</p><p>No aplicabilidad: ' + escapeHtml(item.input.exemptionEvidence || 'No declarada') + '</p>'
     + '<p>Equipo: ' + escapeHtml(getEquipment(item.equipment_id)?.name || item.equipment_id) + ' · Registro: ' + escapeHtml(item.id) + '</p><p>Fecha: ' + escapeHtml(new Date(item.created_at).toLocaleString('es-CL')) + ' · ' + escapeHtml(item.status === 'approved' ? 'Aprobada: ' + new Date(item.approved_at).toLocaleString('es-CL') + ' · ' + (state.users.find((u) => u.id === item.approved_by)?.name || 'Usuario registrado') : 'Sin aprobación') + '</p>'
     + (item.decision ? '<p>Decisión: ' + escapeHtml(Risk.resultLabel(item.decision)) + ' · ' + escapeHtml(item.decision.reason) + ' · Revisión: ' + escapeHtml(item.review_due) + '</p>' : '')
     + riskFrequencyBands(item.kind, item.result?.band, item.policy_version) + riskResultHtml(item.kind, item.input, item.policy_version) + '</div><div class="modal-footer"><button class="action-button secondary" type="button" data-action="risk-history-back" data-id="' + id + '">Volver a evaluación</button><button class="action-button secondary" type="button" data-action="risk-print">' + icon('download') + ' Imprimir / PDF</button></div></div>');
@@ -213,8 +214,8 @@ function renderRiskScope(equipment, kind, editable, expanded, source) {
   const contextPrefix = input.context ? input.context + '\n' : '';
   const specificEvidence = contextPrefix && evidence.startsWith(contextPrefix) ? evidence.slice(contextPrefix.length).trim() : evidence;
   return '<details class="risk-scope" ' + (expanded ? 'open' : '') + '><summary>' + config.label + '</summary><div class="risk-scope-fields">'
-    + (kind === 'verification' ? '<div class="risk-notice">Obligatorio para todos los equipos: verificar antes de cada uso. Un control semanal u otro control periódico es adicional.</div>'
-      + riskSelect('Control adicional por procedimiento', prefix + 'additionalCheck', [['risk','Según evaluación de riesgo'],['weekly','Semanal adicional obligatorio']], input.additionalCheck || 'risk')
+    + (kind === 'verification' ? riskSelect('Frecuencia de verificación elegida', prefix + 'verificationFrequency', [['30','Mensual (30 días)'],['7','Semanal'],['1','Diaria']], input.verificationFrequency || '')
+      + riskTextArea('Fundamento de la frecuencia elegida', prefix + 'frequencyReason', input.frequencyReason || '')
       : riskSelect('¿Aplica esta disciplina?', prefix + 'applicable', [['yes','Sí'],['no','No aplica; justificar técnicamente']], input.applicable))
     + riskSelect('¿Existe un intervalo máximo obligatorio?', prefix + 'requirement', [['unknown','Por confirmar'],['none','Revisado: no se identificó un máximo obligatorio'],['required','Sí, existe un máximo documentado']], input.requirement)
     + field('Máximo permitido (' + (config.unit === 'days' ? 'días del control adicional' : 'meses') + ')', prefix + 'maxInterval', input.maxInterval || '', 'number')
@@ -227,12 +228,13 @@ function renderRiskScope(equipment, kind, editable, expanded, source) {
     + '</div></details>';
 }
 
-function riskFrequencyBands(kind, selected, policyVersion = Risk.version) {
+function riskFrequencyBands(kind, selected, policyVersion = kind === 'verification' ? 'HG-RISK-3' : Risk.version) {
   const tones = ['success', 'info', 'warning', 'danger'];
   const legacy = policyVersion === 'HG-RISK-1';
-  const bands = kind === 'verification' && legacy ? [30,7,1,1] : Risk.kinds[kind].bands;
+  const calendar = policyVersion === 'HG-RISK-3';
+  const bands = kind === 'verification' ? calendar ? [30,7,7,1] : legacy ? [30,7,1,1] : Risk.kinds[kind].bands : Risk.kinds[kind].bands;
   return '<table class="risk-bands risk-score-table"><caption>Riesgo y frecuencia orientativa · política interna ' + escapeHtml(policyVersion) + '</caption><thead><tr><th>Puntaje</th><th>Nivel de riesgo</th><th>Frecuencia base</th></tr></thead><tbody>'
-    + bands.map((value, i) => '<tr class="risk-band-' + tones[i] + (selected === i ? ' selected' : '') + '"><td>' + ['0–24', '25–49', '50–74', '75–100'][i] + (selected === i ? ' · Actual' : '') + '</td><td>' + ['Bajo', 'Moderado', 'Alto', 'Muy alto'][i] + '</td><td>' + escapeHtml(kind === 'verification' && !legacy ? 'Antes de cada uso' + (value ? ' + ' + Risk.intervalLabel(value, 'days') : '') : Risk.intervalLabel(value, Risk.kinds[kind].unit)) + '</td></tr>').join('')
+    + bands.map((value, i) => '<tr class="risk-band-' + tones[i] + (selected === i ? ' selected' : '') + '"><td>' + ['0–24', '25–49', '50–74', '75–100'][i] + (selected === i ? ' · Actual' : '') + '</td><td>' + ['Bajo', 'Moderado', 'Alto', 'Muy alto'][i] + '</td><td>' + escapeHtml(kind === 'verification' && !legacy && !calendar ? 'Antes de cada uso' + (value ? ' + ' + Risk.intervalLabel(value, 'days') : '') : Risk.intervalLabel(value, Risk.kinds[kind].unit)) + '</td></tr>').join('')
     + '</tbody></table><p class="risk-footnote">Prevalecen los requisitos documentados y las restricciones del historial. La no aplicabilidad requiere justificación; nunca se asigna por puntaje bajo. En calificación también se revisan cambios, reparaciones y traslados.</p>';
 }
 
@@ -324,7 +326,7 @@ function openRiskReview(id) {
   if (!canEditData()) return;
   const assessment = (state.riskAssessments || []).find((item) => item.id === id);
   if (!assessment || assessment.status !== 'submitted') return;
-  if (assessment.kind === 'verification' && assessment.policy_version !== Risk.version) return showToast('Reevalúa la verificación con el cuestionario unificado.');
+  if (assessment.kind === 'verification' && assessment.policy_version === 'HG-RISK-1') return showToast('Crea una nueva revisión de verificación.');
   const result = Risk.calculate(assessment.kind, assessment.input, assessment.policy_version);
   if (!result.approvable) return showToast(result.blockers?.[0] || 'Falta completar la evidencia.');
   const equipment = getEquipment(assessment.equipment_id);
@@ -335,7 +337,7 @@ function openRiskReview(id) {
   const initialDue = suggested && (!plan?.nextDue || suggested < plan.nextDue) ? suggested : plan?.nextDue || '';
   openModal('<form class="modal small" role="dialog" aria-modal="true" aria-label="Aprobar frecuencia" data-risk-review data-id="' + id + '"><div class="modal-header"><h2>Aprobar frecuencia</h2><button class="icon-button secondary" type="button" data-action="close-modal" title="Cerrar">' + icon('x') + '</button></div><div class="modal-body"><p><strong>' + escapeHtml(equipment.assetTag + ' · ' + Risk.kinds[assessment.kind].label) + '</strong></p><p>Recomendación: ' + escapeHtml(result.label) + ' · ' + result.score + '/100</p>'
     + (result.beforeEachUse ? '<div class="risk-notice">Verificación antes de cada uso obligatoria, aunque no se programe un control adicional.</div>' : '')
-    + (result.mode === 'periodic' ? field('Intervalo aprobado (' + (result.unit === 'days' ? 'días del control adicional' : 'meses') + ')', 'value', result.value, 'number', true) : '<input type="hidden" name="value" value="" />')
+    + (assessment.policy_version === 'HG-RISK-3' ? riskSelect('Frecuencia aprobada', 'value', [[30,'Mensual (30 días)'],[7,'Semanal'],[1,'Diaria']].filter(([n]) => n <= result.value), result.value) : result.mode === 'periodic' ? field('Intervalo aprobado (' + (result.unit === 'days' ? 'días' : 'meses') + ')', 'value', result.value, 'number', true) : '<input type="hidden" name="value" value="" />')
     + '<div class="control"><label for="risk-decision">Fundamento de la decisión</label><textarea name="reason" id="risk-decision" required></textarea></div>'
     + field('Revisar evaluación a más tardar', 'review_due', dateInputValue(addMonthsPreservingDay(todayDate(), 12)), 'date', true)
     + '<label class="risk-check"><input type="checkbox" name="apply" /> Aplicar al plan maestro en esta aprobación</label>'
@@ -366,13 +368,13 @@ async function saveRiskReview(form) {
 
 function openRiskMethod() {
   const rows = Object.entries(Risk.kinds).map(([kind, config]) => '<tr><th>' + config.label + '</th>' + config.bands.map((value) =>
-    '<td>' + (kind === 'verification' ? Risk.resultLabel({ beforeEachUse: true, mode: value ? 'periodic' : 'before_use', value, unit: 'days' }) : Risk.intervalLabel(value, config.unit)) + '</td>').join('') + '</tr>').join('');
-  openModal('<div class="modal risk-method" role="dialog" aria-modal="true" aria-label="Metodología"><div class="modal-header"><h2>Cuestionario común y cuatro resultados</h2><button class="icon-button secondary" data-action="close-modal" title="Cerrar">' + icon('x') + '</button></div><div class="modal-body">'
-    + '<p><strong>' + Risk.version + ' · Política interna del laboratorio</strong></p><p>El uso, respaldo, impacto, desgaste, historial, detectabilidad, ambiente, exigencia y cambios se responden una vez por equipo. Cada disciplina aplica sus propios pesos y conserva sus requisitos y evidencia técnica.</p>'
-    + '<div class="risk-notice">Todos los equipos deben verificarse antes de cada uso. Una verificación semanal o diaria programada es un control adicional. Esta regla interna no se presenta como una frecuencia universal impuesta por ISO 17025.</div>'
+    '<td>' + (kind === 'verification' ? '' : Risk.intervalLabel(value, config.unit)) + '</td>').join('') + '</tr>').join('');
+  openModal('<div class="modal risk-method" role="dialog" aria-modal="true" aria-label="Metodología"><div class="modal-header"><h2>Cuatro matrices independientes</h2><button class="icon-button secondary" data-action="close-modal" title="Cerrar">' + icon('x') + '</button></div><div class="modal-body">'
+    + '<p><strong>HG-RISK-2 · Verificación HG-RISK-3</strong></p><p>Cada disciplina aplica sus propios criterios, pesos y evidencia técnica. Las aprobaciones históricas no cambian al guardar borradores nuevos.</p>'
+    + '<div class="risk-notice">Verificación: mensual (30 días), semanal o diaria. No se impone control antes de cada uso. Una elección menos estricta que la sugerencia requiere fundamento técnico; los requisitos obligatorios prevalecen.</div>'
     + '<p>Riesgo = 100 × Σ((nivel − 1) × peso) / Σ(4 × peso). Cortes: 25, 50 y 75. Los intervalos son una propuesta interna; prevalecen fabricante, método y requisitos documentados.</p>'
     + '<div class="table-wrap"><table><thead><tr><th>Disciplina</th><th>0–24</th><th>25–49</th><th>50–74</th><th>75–100</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
-    + '<p>Un requisito semanal exige control semanal adicional incluso con puntaje bajo. Un impacto alto exige control adicional diario; requisitos más estrictos prevalecen. El control por uso no tiene una fecha de vencimiento artificial ni se cuenta como una visita anual.</p>'
+    + riskFrequencyBands('verification')
     + '<p>Sin dos ciclos conformes documentados no se propone superar 12 meses para las demás disciplinas. Ampliar un intervalo vigente exige evidencia de estabilidad. No aplica exige fundamento y no está permitido para verificación. Los registros HG-RISK-1 permanecen como historial.</p>'
     + '<h3>Referencias técnicas</h3><ul>' + Risk.sourceLinks.map((source) => '<li><a target="_blank" rel="noopener noreferrer" href="' + source.url + '">' + source.label + '</a></li>').join('') + '</ul></div></div>');
 }

@@ -246,6 +246,10 @@ progress::-webkit-progress-value { background: #267852; }
 .risk-band-danger { background: #fcecee; color: #8a2534; }
 .risk-bands .selected { outline: 2px solid currentColor; outline-offset: -2px; font-weight: 600; }
 .risk-footnote { font-size: 11px; line-height: 1.6; color: #52645b; }
+.equipment-reports-section { padding: 22px 0; border-top: 1px solid var(--line); }
+.equipment-reports-section .plan-item { gap: 16px; }
+.equipment-reports-section .plan-item > div { min-width: 0; overflow-wrap: anywhere; }
+.equipment-reports-section summary { margin-top: 12px; font-size: 13px; cursor: pointer; }
 .risk-evidence-table { min-width: 0; width: 100%; table-layout: fixed; }
 .risk-evidence-table td, .risk-evidence-table th { position: static; padding: 10px 8px; white-space: normal; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; vertical-align: top; }
 .risk-evidence-table th:last-child { width: 15%; }
