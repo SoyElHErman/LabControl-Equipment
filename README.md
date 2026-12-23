@@ -36,6 +36,13 @@ La sección **Evaluaciones** muestra todos los equipos y cuatro disciplinas:
 mantenimiento preventivo, verificación, calibración y calificación. Los equipos sin respuestas
 aparecen como pendientes; no se infieren respuestas desde la frecuencia existente.
 
+Los equipos Fuera de servicio permanecen en inventario y bitácora, pero quedan excluidos de
+todos los dashboards: indicadores, valorización, filtros/drill-down, salud, proyecciones,
+costos, proveedores y cobertura de evaluaciones. `dashboardEquipments` centraliza el criterio;
+las exportaciones de dashboards/costos usan el mismo universo. Observación no se excluye por
+esta regla (conserva sus restricciones operativas anteriores). El listado de Equipos muestra
+solo la columna de frecuencia preventiva; la frecuencia general sigue disponible en las fichas.
+
 1. Abrir la evaluación desde la sección o desde la ficha del equipo y elegir una disciplina.
 2. Completar su matriz independiente y confirmar los requisitos y evidencias específicos.
 3. Guardar el borrador editable, incluso incompleto. Enviar a aprobación cuando no existan pendientes;

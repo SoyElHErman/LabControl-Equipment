@@ -76,6 +76,7 @@ function riskStats(equipments) {
 }
 
 function renderRiskOverview(equipments = state.equipments) {
+  equipments = dashboardEquipments(equipments);
   if (state.riskError) return '<div class="risk-notice" role="alert">Evaluaciones: sin información disponible. <button class="action-button compact secondary" type="button" data-action="open-risk-view">Ver estado / reintentar</button></div>';
   const stats = riskStats(equipments);
   const profiles = equipments.filter((equipment) => {

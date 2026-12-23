@@ -1219,7 +1219,7 @@ function annualBudgetForEquipments(equipments) {
   const budget = getBudgetSettings();
   if (!budget.annualBudget) return 0;
   const equipmentIds = new Set(equipments.map((equipment) => equipment.id));
-  return budgetAllocationRows(state.equipments, budget.annualBudget, budget.allocationMethod)
+  return budgetAllocationRows(dashboardEquipments(), budget.annualBudget, budget.allocationMethod)
     .filter((row) => equipmentIds.has(row.equipment.id))
     .reduce((sum, row) => sum + Number(row.allocated || 0), 0);
 }
@@ -1228,7 +1228,7 @@ function getMetrics() {
   const tasks = getAllTasks();
   const activeEquipments = state.equipments.filter(isActiveEquipment);
   const activeIds = new Set(activeEquipments.map((equipment) => equipment.id));
-  const totalValue = state.equipments.reduce((sum, equipment) => sum + Number(equipment.commercialValue || 0), 0);
+  const totalValue = dashboardEquipments().reduce((sum, equipment) => sum + Number(equipment.commercialValue || 0), 0);
   const budget = getBudgetSettings();
   const budgetYear = Number(budget.year || currentBudgetYear());
   const annualBudget = Number(budget.annualBudget || 0);
@@ -1309,6 +1309,10 @@ function isMaintenanceService(value) {
 
 function isActiveEquipment(equipment) {
   return equipment?.status === "Operativo" || equipment?.status === "En mantenimiento";
+}
+
+function dashboardEquipments(equipments = state.equipments) {
+  return equipments.filter((equipment) => serviceText(equipment.status).trim() !== "fuera de servicio");
 }
 
 function equipmentUseClassification(equipment) {
@@ -1523,6 +1527,9 @@ function lifecycleStage(equipment) {
 }
 
 function dashboardFilterOptions() {
+  const equipments = dashboardEquipments();
+  const ids = new Set(equipments.map((equipment) => equipment.id));
+  const values = (field) => uniqueCatalogValues(equipments.map((equipment) => equipment[field]));
   return {
     periods: [
       ["30", "Últimos 30 días"],
@@ -1533,19 +1540,19 @@ function dashboardFilterOptions() {
       ["ytd", "Año a la fecha"],
       ["all", "Todo el historial"]
     ],
-    locations: uniqueValues("location"),
-    categories: uniqueCatalogValues(state.equipments.map((equipment) => equipmentCategory(equipment.type))),
-    types: uniqueValues("type"),
-    statuses: uniqueValues("status"),
-    criticalities: uniqueValues("criticality"),
-    owners: uniqueValues("owner"),
+    locations: values("location"),
+    categories: uniqueCatalogValues(equipments.map((equipment) => equipmentCategory(equipment.type))),
+    types: values("type"),
+    statuses: values("status"),
+    criticalities: values("criticality"),
+    owners: values("owner"),
     providers: uniqueCatalogValues([
-      ...state.equipments.map((equipment) => equipment.provider),
-      ...state.equipments.flatMap((equipment) => (equipment.plans || []).map((plan) => plan.provider)),
-      ...state.events.map((event) => event.provider)
+      ...equipments.map((equipment) => equipment.provider),
+      ...equipments.flatMap((equipment) => (equipment.plans || []).map((plan) => plan.provider)),
+      ...state.events.filter((event) => ids.has(event.equipmentId)).map((event) => event.provider)
     ]),
-    manufacturers: uniqueValues("manufacturer"),
-    equipments: [...state.equipments].sort((a, b) => a.name.localeCompare(b.name, "es"))
+    manufacturers: values("manufacturer"),
+    equipments: [...equipments].sort((a, b) => a.name.localeCompare(b.name, "es"))
   };
 }
 
@@ -1565,9 +1572,11 @@ function matchesDashboardEquipment(equipment, filters) {
 
 function dashboardContext() {
   const filters = state.ui.dashboardFilters || createSeedData().ui.dashboardFilters;
+  if (serviceText(filters.status).trim() === "fuera de servicio") filters.status = "Todos";
+  if (filters.equipmentId !== "Todos" && getEquipment(filters.equipmentId) && !dashboardEquipments([getEquipment(filters.equipmentId)]).length) filters.equipmentId = "Todos";
   const range = periodRange(filters.period);
   const previousRange = periodRange(filters.period, -1);
-  const equipments = state.equipments.filter((equipment) => matchesDashboardEquipment(equipment, filters));
+  const equipments = dashboardEquipments().filter((equipment) => matchesDashboardEquipment(equipment, filters));
   const equipmentIds = new Set(equipments.map((equipment) => equipment.id));
   const activeEquipments = equipments.filter(isActiveEquipment);
   const activeEquipmentIds = new Set(activeEquipments.map((equipment) => equipment.id));
@@ -2066,9 +2075,9 @@ function renderDashboard(options = {}) {
       ${dashboardSection(
         "inventoryValue",
         "Valor del inventario",
-        "Valorización comercial de todos los equipos registrados, desglosada por estado operacional.",
+        "Valorización comercial del inventario filtrado, excluyendo equipos fuera de servicio.",
         "wallet",
-        renderInventoryValueSummary(),
+        renderInventoryValueSummary(context.equipments),
         "inventory-value-section"
       )}
       ${state.ui.dashboardFiltersVisible ? renderDashboardFilters(context, filterOptions) : ""}
@@ -2088,7 +2097,7 @@ function renderDashboard(options = {}) {
       ${dashboardSection(
         "insights",
         "Visualizaciones principales",
-        "Lecturas operativas sobre la flota activa; el inventario no activo se mantiene visible solo como contexto.",
+        "Lecturas operativas del inventario filtrado, sin equipos fuera de servicio.",
         "chart",
         `<div class="insight-grid">
           ${renderStatusDistribution(context)}
@@ -2155,9 +2164,10 @@ function renderFleetControl(metrics) {
   `;
 }
 
-function renderInventoryValueSummary() {
-  const total = state.equipments.reduce((sum, equipment) => sum + Number(equipment.commercialValue || 0), 0);
-  const byStatus = groupBy(state.equipments, (equipment) => equipment.status || "Sin estado");
+function renderInventoryValueSummary(equipments = dashboardEquipments()) {
+  equipments = dashboardEquipments(equipments);
+  const total = equipments.reduce((sum, equipment) => sum + Number(equipment.commercialValue || 0), 0);
+  const byStatus = groupBy(equipments, (equipment) => equipment.status || "Sin estado");
   const items = Object.entries(byStatus)
     .map(([status, equipments]) => ({
       status,
@@ -2170,7 +2180,7 @@ function renderInventoryValueSummary() {
       <div class="inventory-value-total">
         <span>Valor comercial total</span>
         <strong>${formatMoney(total)}</strong>
-        <small>${formatNumber(state.equipments.length)} equipos valorizados</small>
+        <small>${formatNumber(equipments.length)} equipos valorizados</small>
       </div>
       <div class="inventory-value-by-status">
         ${items.map((item) => `
@@ -2224,7 +2234,6 @@ function dashboardKpiDefinitions(metrics) {
     { id: "cost", html: executiveKpiCard("cost", "Costo mantenimiento", formatMoney(metrics.cost), "Eventos del periodo", "wallet", metrics.cost > metrics.periodBudget ? "warning" : "success", metrics.comparisons.cost) },
     { id: "budget", html: executiveKpiCard("budget", "Variación presupuesto", metrics.budgetVariance === null ? "Sin info" : formatMoney(metrics.budgetVariance), "Costo real vs presupuesto periodo", "wallet", metrics.budgetVariance > 0 ? "danger" : "success", metrics.periodBudget ? `Presupuesto: ${formatMoney(metrics.periodBudget)}` : "Sin presupuesto aplicable") },
     { id: "observed", html: executiveKpiCard("observed", "En observación", metrics.observed, "Fuera de agenda activa", "alert", metrics.observed ? "warning" : "success", "Revisar clasificación", `data-action="dashboard-shortcut" data-filter="status" data-value="Observación"`) },
-    { id: "out", html: executiveKpiCard("out", "Fuera de servicio", metrics.out, "Excluidos de agenda y cumplimiento", "alert", "neutral", "Historial preservado", `data-action="dashboard-shortcut" data-filter="status" data-value="Fuera de servicio"`) },
     { id: "risk", html: executiveKpiCard("risk", "Críticos alto riesgo", metrics.highRiskCritical, "Health Score < 70", "shield", metrics.highRiskCritical ? "danger" : "success", "Prioridad ejecutiva") }
   ];
 }
@@ -2355,7 +2364,6 @@ function kpiEquipmentDetail(kpiId, context, metrics) {
     cost: { title: "Costos del periodo", description: "Equipos activos con costos registrados en los eventos del periodo seleccionado.", equipments: context.activeEquipments.filter((equipment) => periodCost(equipment) > 0) },
     budget: { title: "Base de variación presupuestaria", description: "Equipos activos considerados en la asignación y el forecast del presupuesto.", equipments: context.activeEquipments },
     observed: { title: "Equipos en observación", description: "Equipos no activos pendientes de revisión de su condición operacional.", equipments: context.equipments.filter((equipment) => equipment.status === "Observación") },
-    out: { title: "Equipos fuera de servicio", description: "Equipos excluidos de agenda y cumplimiento, con historial preservado.", equipments: context.equipments.filter((equipment) => equipment.status === "Fuera de servicio") },
     risk: { title: "Equipos críticos con riesgo alto", description: "Equipos de criticidad Alta cuyo Health Score es menor a 70.", equipments: metrics.healthRows.filter((row) => row.equipment.criticality === "Alta" && row.score < 70).map((row) => row.equipment) }
   };
   const detail = definitions[kpiId] || definitions.total;
@@ -2960,7 +2968,6 @@ function renderEquipos(options = {}) {
           <tr>
             ${renderEquipmentSortHeader("Equipo", "name")}
             ${renderEquipmentSortHeader("Tipo", "type")}
-            ${renderEquipmentSortHeader("Frecuencias de servicios", "frequency")}
             ${renderEquipmentSortHeader("Mantención preventiva", "preventiveFrequency")}
             ${renderEquipmentSortHeader("Modelo / Serie", "model")}
             ${renderEquipmentSortHeader("Estado", "status")}
@@ -2971,7 +2978,7 @@ function renderEquipos(options = {}) {
         </thead>
         <tbody>
           ${filtered.length ? filtered.map(renderEquipmentRow).join("") : `
-            <tr><td colspan="10">${emptyState("No hay equipos que coincidan con los filtros.")}</td></tr>
+            <tr><td colspan="9">${emptyState("No hay equipos que coincidan con los filtros.")}</td></tr>
           `}
         </tbody>
       </table>
@@ -3016,6 +3023,7 @@ function renderEquipmentSortHeader(label, key, className = "") {
 
 function getFilteredEquipments() {
   const filters = state.ui.equipmentFilters;
+  if (filters.sortKey === "frequency") filters.sortKey = "preventiveFrequency";
   const search = filters.search.trim().toLowerCase();
   const filtered = state.equipments.filter((equipment) => {
     const text = [
@@ -3100,7 +3108,6 @@ function renderEquipmentRow(equipment) {
         </div>
       </td>
       <td>${escapeHtml(equipment.type)}</td>
-      <td>${equipmentFrequencyBadges(equipment)}</td>
       <td>${preventiveFrequencyMarkup(equipment)}</td>
       <td>
         ${escapeHtml(equipment.manufacturer)} ${escapeHtml(equipment.model)}
@@ -3773,7 +3780,7 @@ function renderCostos() {
   const budgetYears = [...new Set([
     currentBudgetYear(),
     ...(state.budgets || []).map((item) => Number(item.year)),
-    ...state.events.map((event) => parseLocalDate(event.date)?.getFullYear()).filter(Boolean)
+    ...state.events.filter((event) => activeIds.has(event.equipmentId)).map((event) => parseLocalDate(event.date)?.getFullYear()).filter(Boolean)
   ])].sort((a, b) => b - a);
   const costServiceTypes = serviceCatalog().filter((type) => !isMaintenanceExemptionService(type));
   const forecastByService = costServiceTypes.map((type) => ({
@@ -3920,10 +3927,12 @@ function renderCostos() {
 }
 
 function providerNames() {
+  const equipments = dashboardEquipments();
+  const ids = new Set(equipments.map((equipment) => equipment.id));
   return uniqueCatalogValues([
-    ...state.equipments.map((equipment) => equipment.provider),
-    ...state.equipments.flatMap((equipment) => (equipment.plans || []).map((plan) => plan.provider)),
-    ...state.events.map((event) => event.provider)
+    ...equipments.map((equipment) => equipment.provider),
+    ...equipments.flatMap((equipment) => (equipment.plans || []).map((plan) => plan.provider)),
+    ...state.events.filter((event) => ids.has(event.equipmentId)).map((event) => event.provider)
   ]);
 }
 
@@ -3936,11 +3945,12 @@ function providerEvaluationLabel(score) {
 }
 
 function providerMetric(name, year = currentBudgetYear()) {
-  const equipments = state.equipments.filter((equipment) => equipment.provider === name || (equipment.plans || []).some((plan) => plan.provider === name) || state.events.some((event) => event.equipmentId === equipment.id && event.provider === name));
+  const equipments = dashboardEquipments().filter((equipment) => equipment.provider === name || (equipment.plans || []).some((plan) => plan.provider === name) || state.events.some((event) => event.equipmentId === equipment.id && event.provider === name));
   const activeEquipments = equipments.filter(isActiveEquipment);
   const plans = equipments.flatMap((equipment) => (equipment.plans || []).filter((plan) => plan.provider === name && !isMaintenanceExemptionService(plan.type)).map((plan) => ({ equipment, plan })));
   const activePlans = plans.filter(({ equipment }) => isActiveEquipment(equipment));
-  const events = state.events.filter((event) => event.provider === name);
+  const equipmentIds = new Set(equipments.map((equipment) => equipment.id));
+  const events = state.events.filter((event) => event.provider === name && equipmentIds.has(event.equipmentId));
   const yearEvents = events.filter((event) => !isPlannedTask(event) && parseLocalDate(event.date)?.getFullYear() === Number(year));
   const overdue = activePlans.filter(({ plan }) => plan.nextDue && daysUntil(plan.nextDue) < 0);
   const upcoming90 = activePlans.filter(({ plan }) => {
@@ -3983,7 +3993,8 @@ function providerMetric(name, year = currentBudgetYear()) {
 
 function renderProveedores(options = {}) {
   const filters = state.ui.providerFilters || createSeedData().ui.providerFilters;
-  const years = [...new Set([currentBudgetYear(), ...state.events.map((event) => parseLocalDate(event.date)?.getFullYear()).filter(Boolean)])].sort((a, b) => b - a);
+  const eligibleIds = new Set(dashboardEquipments().map((equipment) => equipment.id));
+  const years = [...new Set([currentBudgetYear(), ...state.events.filter((event) => eligibleIds.has(event.equipmentId)).map((event) => parseLocalDate(event.date)?.getFullYear()).filter(Boolean)])].sort((a, b) => b - a);
   const metrics = providerNames().map((name) => providerMetric(name, filters.year));
   const search = String(filters.search || "").trim().toLowerCase();
   const filtered = metrics.filter((metric) => (!search || [metric.name, ...metric.contracts, ...metric.equipments.map((equipment) => equipment.name)].join(" ").toLowerCase().includes(search))
@@ -5974,7 +5985,8 @@ function exportCostsCsv() {
   }
   const metrics = getMetrics();
   const budget = getBudgetSettings();
-  const allocationByEquipment = new Map(budgetAllocationRows(state.equipments, metrics.annualBudget, budget.allocationMethod, metrics.budgetYear).map((row) => [row.equipment.id, row]));
+  const equipments = dashboardEquipments().filter(isActiveEquipment);
+  const allocationByEquipment = new Map(budgetAllocationRows(equipments, metrics.annualBudget, budget.allocationMethod, metrics.budgetYear).map((row) => [row.equipment.id, row]));
   const rows = [
     ["LabControl-EquiposHG - Costos"],
     ["Año presupuesto", budget.year, "Presupuesto anual CLP", metrics.annualBudget || "", "Método distribución", budgetAllocationLabel(budget.allocationMethod)],
@@ -5982,7 +5994,7 @@ function exportCostsCsv() {
     [],
     ["Equipo", "Código", "Área", "Presupuesto asignado CLP", "Forecast equipo CLP", "Gasto YTD CLP", "Servicio", "Frecuencia meses", "Frecuencia", "Próximo vencimiento", "Costo ejecución CLP", "Costo anualizado CLP", "Proveedor"]
   ];
-  state.equipments.forEach((equipment) => {
+  equipments.forEach((equipment) => {
     const allocation = allocationByEquipment.get(equipment.id);
     (equipment.plans || []).forEach((plan) => {
       rows.push([
@@ -6025,7 +6037,6 @@ function exportDashboardCsv() {
     ["Autorizados por exención", metrics.exemptAuthorized],
     ["Operativos autorizados %", metrics.operativeMaintainedPercent ?? "Sin información suficiente"],
     [`Cumplimiento anual mantención ${metrics.annualMaintenance.year} %`, metrics.annualMaintenance.percent ?? "Sin información suficiente"],
-    ["Fuera de servicio", metrics.out],
     ["En mantenimiento", metrics.maintenance],
     ["Disponibilidad operacional %", metrics.availability ?? "Sin información suficiente"],
     ["Cumplimiento calibración %", metrics.calibrationCompliance ?? "Sin información suficiente"],

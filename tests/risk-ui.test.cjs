@@ -168,6 +168,35 @@ test('Independent matrices, editable drafts, current approval and responsive evi
     });
     await page.locator('#modalRoot [data-action="close-modal"]').first().click();
     for (const view of ['equipos','calendario','bitacora','costos','proveedores','usuarios','configuracion','dashboard']) { await page.locator('.nav-item[data-view="' + view + '"]').click(); await page.locator('#' + view + 'View.active-view').waitFor(); }
+    await page.evaluate(async () => {
+      const tables=window.__riskFixture;
+      tables.equipments[1].status='Fuera de servicio';
+      tables.equipments[1].provider='Proveedor retirado';
+      tables.equipments[1].commercial_value=999999999;
+      tables.service_plans[1].provider='Proveedor retirado';
+      tables.equipment_events.push({id:'out-event',equipment_id:'fixture-1',event_date:'2026-12-01',event_type:'Mantenimiento proveedor',result:'Conforme',cost:999999,provider:'Proveedor retirado',notes:'Historial conservado'});
+      await refreshRemoteState();
+      const ctx=dashboardContext();
+      if(ctx.equipments.length!==1 || ctx.equipments.some(e=>e.id==='fixture-1') || ctx.events.some(e=>e.id==='out-event') || dashboardMetrics(ctx).healthRows.some(r=>r.equipment.id==='fixture-1')) throw new Error('Retired equipment leaked into dashboard');
+      if(getMetrics().totalValue!==12000000) throw new Error('Retired equipment value included');
+      if(providerNames().includes('Proveedor retirado') || providerMetric('Proveedor retirado',2026).annualCost!==0) throw new Error('Retired provider costs included');
+      if(dashboardFilterOptions().equipments.length!==1 || dashboardFilterOptions().statuses.includes('Fuera de servicio')) throw new Error('Retired equipment in dashboard options');
+      if(!renderRiskOverview().includes('de 1 equipos')) throw new Error('Risk coverage denominator includes retired equipment');
+      state.ui.dashboardFilters.status='Fuera de servicio'; state.ui.dashboardFilters.equipmentId='fixture-1';
+      if(dashboardContext().equipments.length!==1) throw new Error('Stale retired filter not reset');
+      renderDashboard();
+    });
+    assert.equal(await page.locator('#dashboardView [data-kpi-id="out"]').count(),0);
+    await page.locator('.nav-item[data-view="equipos"]').click();
+    assert.equal(await page.getByRole('button',{name:/Ordenar por Frecuencias de servicios/}).count(),0);
+    assert.equal(await page.locator('#equiposView tr[data-equipment-id="fixture-1"]').count(),1);
+    await page.getByRole('button',{name:/Ordenar por Mantención preventiva/}).waitFor();
+    await page.evaluate(async () => {
+      window.__riskFixture.equipments[0].status='Fuera de servicio'; await refreshRemoteState();
+      if(dashboardContext().equipments.length!==0 || providerNames().length!==0 || getMetrics().totalValue!==0) throw new Error('All-retired dashboard is not empty');
+      if(state.equipments.length!==2 || !state.events.some(e=>e.id==='out-event')) throw new Error('Retired inventory/history lost');
+      renderDashboard(); renderCostos(); renderProveedores();
+    });
     assert.deepEqual(errors, []); await context.close();
     for (const fixture of [{ role: 'viewer' },{ role: 'admin' },{ count: 0 },{ count: 1005 },{ riskError: true }]) {
       const { context: ctx, page: p } = await open(fixture);
