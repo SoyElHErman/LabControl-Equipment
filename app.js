@@ -119,6 +119,7 @@ const views = {
 };
 
 const iconPaths = {
+  arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
   layout: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
   microscope: '<path d="M6 18h8"/><path d="M3 22h18"/><path d="M14 22a7 7 0 0 0 7-7h-4a3 3 0 0 1-3 3Z"/><path d="M9 14 4 9l3-3 5 5"/><path d="m12 6 4 4"/><path d="m15 3 6 6"/>',
   calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/>',
@@ -1591,7 +1592,7 @@ function dashboardContext() {
     && (filters.provider === "Todos" || event.provider === filters.provider)
   );
   const tasks = activeEquipments.flatMap((equipment) =>
-    (equipment.plans || []).filter(isScheduledServicePlan).map((plan) => ({
+    (equipment.plans || []).filter((plan) => isScheduledServicePlan(plan) && (filters.provider === "Todos" || (plan.provider || equipment.provider) === filters.provider)).map((plan) => ({
       id: `${equipment.id}-${plan.type}`,
       equipment,
       plan,
@@ -2050,6 +2051,12 @@ function renderDashboard(options = {}) {
     timeStyle: "short"
   }).format(new Date());
 
+  if (state.ui.dashboardMode !== "analytics") {
+    $("#dashboardView").innerHTML = renderOperationsDashboard(context, metrics, lastUpdated, filterOptions);
+    saveState();
+    return;
+  }
+
   $("#dashboardView").innerHTML = `
     <div class="dashboard-executive">
       ${renderDashboardHeader(context, lastUpdated)}
@@ -2238,12 +2245,13 @@ function dashboardKpiDefinitions(metrics) {
   ];
 }
 
-function renderDashboardKpis(metrics) {
+function renderDashboardKpis(metrics, mode = "all") {
   const definitions = dashboardKpiDefinitions(metrics);
   const byId = new Map(definitions.map((item) => [item.id, item]));
   const savedOrder = state.ui.dashboardKpiOrder || [];
   const orderedIds = [...savedOrder.filter((id) => byId.has(id)), ...definitions.map((item) => item.id).filter((id) => !savedOrder.includes(id))];
-  return orderedIds.map((id) => byId.get(id).html).join("");
+  const primary = new Set(["total", "availability", "authorized", "calOverdue", "maintOverdue", "due30"]);
+  return orderedIds.filter((id) => mode !== "primary" || primary.has(id)).map((id) => byId.get(id).html).join("");
 }
 
 function renderDashboardHeader(context, lastUpdated) {
@@ -2251,14 +2259,19 @@ function renderDashboardHeader(context, lastUpdated) {
   return `
     <section class="dashboard-hero span-12">
       <div>
-        <span class="eyebrow">Centro ejecutivo y operacional</span>
-        <h2>LabControl-EquiposHG</h2>
-        <p>${formatNumber(context.activeEquipments.length)} activos en gestión de ${formatNumber(context.equipments.length)} equipos filtrados. Agenda y cumplimiento consideran solo Operativos y En mantenimiento. Última actualización: ${escapeHtml(lastUpdated)}.</p>
+        <span class="eyebrow">LabControl / Centro de control</span>
+        <h2>Control del laboratorio</h2>
+        <p>${formatNumber(context.activeEquipments.length)} activos en gestión · ${escapeHtml(context.range.label)} · Actualizado ${escapeHtml(lastUpdated)}</p>
+        <div class="dashboard-mode" role="group" aria-label="Vista del dashboard">
+          <button type="button" data-command="mode" data-mode="operations" aria-pressed="${state.ui.dashboardMode !== "analytics"}">${icon("layout")} Operación</button>
+          <button type="button" data-command="mode" data-mode="analytics" aria-pressed="${state.ui.dashboardMode === "analytics"}">${icon("chart")} Analítica</button>
+        </div>
       </div>
       <div class="dashboard-actions">
         <button class="action-button secondary ${state.ui.dashboardFiltersVisible ? "active-filter-button" : ""}" type="button" data-action="toggle-dashboard-filters">${icon("filter")} Filtros${activeFilters ? ` (${activeFilters})` : ""}</button>
         <button class="action-button secondary" type="button" data-action="reset-dashboard-filters">${icon("rotate")} Restablecer filtros</button>
         <button class="action-button secondary" type="button" data-action="save-dashboard-view">${icon("save")} Guardar vista</button>
+        ${canExportData() ? `<button class="icon-button secondary" type="button" data-action="export-dashboard-csv" title="Exportar dashboard a CSV">${icon("download")}</button><button class="icon-button secondary" type="button" data-action="print-dashboard" title="Exportar dashboard a PDF">${icon("file")}</button>` : ""}
       </div>
     </section>
   `;
@@ -2356,6 +2369,7 @@ function kpiEquipmentDetail(kpiId, context, metrics) {
     maintenance: { title: "Equipos en mantenimiento", description: "Activos temporalmente intervenidos para recuperar o conservar su condición operacional.", equipments: context.activeEquipments.filter((equipment) => equipment.status === "En mantenimiento") },
     availability: { title: "Base de disponibilidad operacional", description: "Flota activa utilizada como denominador del indicador de disponibilidad.", equipments: context.activeEquipments },
     operativeMaintained: { title: "Operativos autorizados", description: "Equipos Operativos con mantención vigente o exención documentada.", equipments: context.activeEquipments.filter((equipment) => equipment.status === "Operativo" && maintenanceAuthorization(equipment).authorized) },
+    operativeUnauthorized: { title: "Operativos por regularizar", description: "Equipos Operativos sin autorización preventiva vigente.", equipments: context.activeEquipments.filter((equipment) => equipment.status === "Operativo" && !maintenanceAuthorization(equipment).authorized) },
     annualMaintenance: { title: `Cumplimiento anual de mantención ${metrics.annualMaintenance.year}`, description: "Equipos activos con ciclos preventivos aplicables; las exenciones documentadas no forman parte del denominador.", equipments: context.activeEquipments.filter((equipment) => maintenancePlansFor(equipment).some((plan) => Number(plan.lastDone?.slice(0, 4)) === metrics.annualMaintenance.year || Number(plan.nextDue?.slice(0, 4)) <= metrics.annualMaintenance.year)) },
     calCompliance: { title: "Vigencia de calibración", description: "Equipos activos con al menos un plan de calibración aplicable.", equipments: context.activeEquipments.filter((equipment) => (equipment.plans || []).some((plan) => isCalibrationService(plan.type))) },
     calOverdue: { title: "Calibraciones vencidas", description: "Equipos activos con una o más calibraciones fuera de plazo.", equipments: uniqueEquipments(overdueCalibration.map((task) => task.equipment)) },
@@ -6065,6 +6079,14 @@ function exportDashboardCsv() {
       alert.detail
     ]);
   });
+  const operation = commandCenterModel(context);
+  rows.push([], ["Coordinación a 90 días", operation.coordinated === null ? "Sin vencimientos aplicables" : `${operation.coordinated}%`],
+    ["Vencimientos sin coordinación en plazo", operation.unplanned.length],
+    ["Equipos con ejecuciones sin reporte", operation.evidence?.length ?? "Sin información suficiente"],
+    [], ["Cola de trabajo", "Código", "Equipo", "Servicio", "Fecha", "Origen", "Días respecto de hoy"]);
+  operation.queue.forEach((row) => rows.push(["Tarea", row.equipment.assetTag, row.equipment.name, row.service, row.due, row.source === "planned" ? "Programada" : "Vencimiento por coordinar", row.days]));
+  rows.push([], ["Evidencia pendiente", "Código", "Equipo", "Servicio", "Última ejecución"]);
+  (operation.evidence || []).forEach((row) => row.missing.forEach((missing) => rows.push(["Reporte no adjunto", row.equipment.assetTag, row.equipment.name, missing.category, missing.lastDone])));
   rows.push([], ["Salud de los equipos"], ["Código", "Nombre", "Área", "Criticidad", "Estado", "Clasificación", "Autorización", "Health Score", "Última calibración", "Próxima calibración", "Último mantenimiento", "Próximo mantenimiento", "Fallas 12m", "Horas detención", "Costo acumulado CLP", "Responsable", "Tendencia", "Detalle cálculo"]);
   metrics.healthRows.forEach((row) => {
     rows.push([

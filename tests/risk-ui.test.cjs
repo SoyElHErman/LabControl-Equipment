@@ -198,11 +198,89 @@ test('Independent matrices, editable drafts, current approval and responsive evi
       renderDashboard(); renderCostos(); renderProveedores();
     });
     assert.deepEqual(errors, []); await context.close();
+    // Operational dashboard uses the same filtered records and preserves the analytic workspace.
+    const {context: dashboardContextTest, page: dashboardPage} = await open({count:12});
+    const dashboardErrors=[]; dashboardPage.on('pageerror',error=>dashboardErrors.push(error.message));
+    await dashboardPage.evaluate(async()=>{
+      const tables=window.__riskFixture;
+      const names=['HPLC Agilent 1260 Infinity','Mastersizer 3000','Espectrofotometro UV','Densitometro DMA 4500','Cromatografo ionico','Balanza analitica','Titulador automatico','Conductimetro','Refractometro','pH metro','Viscosimetro','Analizador de humedad'];
+      const date=(days)=>dateInputValue(new Date(new Date().getFullYear(),new Date().getMonth(),new Date().getDate()+days));
+      tables.equipments.forEach((e,i)=>Object.assign(e,{name:names[i],location:['Fisicoquimica','Microbiologia','Instrumental'][i%3],status:i===10?'Fuera de servicio':i===11?'Observación':i===2||i===3?'En mantenimiento':'Operativo',owner_name:i===4?'':'Responsable '+(i%3+1)}));
+      tables.service_plans.forEach((p,i)=>Object.assign(p,{next_due:date([-40,-15,-2,0,2,7,14,35,49,62,80,90][i]),last_done:date(-350)}));
+      tables.equipment_events.push({id:'planned-service',equipment_id:'fixture-4',event_date:date(1),event_type:'Calibración/Mantención',plan_type:'Calibración/Mantención',result:'Planificado',provider:'Proveedor',cost:0});
+      tables.equipment_events.push({id:'real-service',equipment_id:'fixture-0',event_date:date(-20),event_type:'Calibración/Mantención',result:'Conforme',provider:'Proveedor',cost:450000});
+      await refreshRemoteState(); state.ui.dashboardMode='operations'; setActiveView('dashboard');
+    });
+    await dashboardPage.locator('.command-center').waitFor();
+    assert.equal(await dashboardPage.locator('.command-primary-kpis .kpi-card').count(),6);
+    assert.equal(await dashboardPage.locator('.command-week').count(),13);
+    assert.equal(await dashboardPage.locator('.command-priority').count(),4);
+    await dashboardPage.locator('.command-primary-kpis [data-kpi-id="total"]').click();
+    await dashboardPage.locator('#modalRoot [data-action="close-modal"]').first().click();
+    for(const list of ['overdue','week','maintenance','evidence']) {
+      await dashboardPage.locator('.command-priority[data-list="'+list+'"]').click();
+      await dashboardPage.locator('.command-modal').waitFor();
+      await dashboardPage.locator('#modalRoot [data-action="close-modal"]').first().click();
+    }
+    await dashboardPage.locator('.command-week').first().click();
+    await dashboardPage.locator('.command-modal').waitFor();
+    await dashboardPage.locator('.command-modal [data-action="maximize-modal"]').click();
+    assert.equal(await dashboardPage.locator('.command-modal.is-maximized').count(),1);
+    await dashboardPage.locator('.command-modal [data-action="minimize-modal"]').click();
+    assert.equal(await dashboardPage.locator('.command-modal.is-minimized').count(),1);
+    await dashboardPage.locator('.command-modal [data-action="maximize-modal"]').click();
+    await dashboardPage.locator('#modalRoot [data-action="close-modal"]').first().click();
+    await dashboardPage.locator('[data-command="mode"][data-mode="analytics"]').click();
+    await dashboardPage.locator('#dashboardHealthSearch').waitFor();
+    await dashboardPage.locator('[data-command="mode"][data-mode="operations"]').click();
+    await dashboardPage.locator('[data-section="priorities"]').click();
+    assert.equal(await dashboardPage.locator('.command-priority').count(),0);
+    await dashboardPage.locator('[data-section="priorities"]').click();
+    await dashboardPage.locator('[data-action="toggle-dashboard-filters"]').click();
+    await dashboardPage.locator('#dashboardLocation').selectOption('Instrumental');
+    assert.equal(await dashboardPage.evaluate(()=>commandCenterModel().active.length),3);
+    for(const id of ['dashboardPeriod','dashboardCategory','dashboardType','dashboardStatus','dashboardCriticality','dashboardOwner','dashboardProvider','dashboardManufacturer','dashboardEquipment','dashboardAuthorization']) {
+      const value=await dashboardPage.locator('#'+id+' option').last().getAttribute('value');
+      await dashboardPage.locator('#'+id).selectOption(value);
+      assert.equal(await dashboardPage.locator('.command-center').count(),1);
+      await dashboardPage.locator('[data-action="reset-dashboard-filters"]').click();
+    }
+    await dashboardPage.locator('[data-action="reset-dashboard-filters"]').click();
+    await dashboardPage.evaluate(()=>{state.ui.dashboardFiltersVisible=false;renderDashboard();});
+    for(const width of [1920,1440,1024,768,390,320]) {
+      await dashboardPage.setViewportSize({width,height:1080});
+      assert.ok(await dashboardPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Dashboard page overflow '+width);
+      const overflow=await dashboardPage.locator('.command-center').evaluate(root=>[...root.querySelectorAll('.command-priority,.kpi-card,.command-readiness,.command-planning,.command-queue-row')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>({class:e.className,width:e.clientWidth,scroll:e.scrollWidth,text:e.textContent.slice(0,80)})));
+      assert.deepEqual(overflow,[],'Dashboard widget overflow '+width+' '+JSON.stringify(overflow));
+      await dashboardPage.screenshot({path:path.join(artifacts,'operations-dashboard-'+width+'.png'),fullPage:true});
+      if(width===390) {
+        await dashboardPage.locator('.command-readiness').scrollIntoViewIfNeeded();
+        await dashboardPage.screenshot({path:path.join(artifacts,'operations-capacity-mobile.png')});
+        await dashboardPage.locator('.command-queue').scrollIntoViewIfNeeded();
+        await dashboardPage.screenshot({path:path.join(artifacts,'operations-queue-mobile.png')});
+        await dashboardPage.evaluate(()=>window.scrollTo(0,0));
+      }
+    }
+    await dashboardPage.setViewportSize({width:1440,height:1000});
+    const downloadPromise=dashboardPage.waitForEvent('download');
+    await dashboardPage.locator('[data-action="export-dashboard-csv"]').click();
+    const csvPath=await (await downloadPromise).path();
+    const csv=fs.readFileSync(csvPath,'utf8');
+    assert.match(csv,/Cola de trabajo/); assert.match(csv,/Evidencia pendiente/); assert.doesNotMatch(csv,/Viscosimetro/);
+    await dashboardPage.emulateMedia({media:'print'});
+    await dashboardPage.pdf({path:path.join(artifacts,'operations-dashboard.pdf'),format:'A4',printBackground:true});
+    await dashboardPage.emulateMedia({media:'screen'});
+    assert.deepEqual(dashboardErrors,[]); await dashboardContextTest.close();
     for (const fixture of [{ role: 'viewer' },{ role: 'admin' },{ count: 0 },{ count: 1005 },{ riskError: true }]) {
       const { context: ctx, page: p } = await open(fixture);
       if (fixture.count === 1005) { assert.equal(await p.locator('#riskTableBody tr').count(), 30); await p.locator('[data-step="1"]').click(); await p.getByText('Página 2 de 34', { exact: false }).waitFor(); }
       if (fixture.count === 0) assert.equal(await p.locator('#riskTableBody .empty-state').count(), 1);
       if (fixture.role || fixture.riskError) { await p.locator('#riskTableBody [data-kind="maintenance"]').first().click(); assert.equal(await p.locator('[data-risk-form] [type="submit"]').count(), fixture.role === 'admin' ? 1 : 0); }
+      await p.evaluate(()=>{closeModal();setActiveView('dashboard');});
+      await p.locator('.command-center').waitFor();
+      if(fixture.count===0) assert.equal(await p.evaluate(()=>commandCenterModel().active.length),0);
+      if(fixture.count===1005) assert.equal(await p.evaluate(()=>commandCenterModel().active.length),1005);
+      if(fixture.riskError) assert.equal(await p.evaluate(()=>commandCenterModel().assessments),null);
       await ctx.close();
     }
   } finally { await browser.close(); await new Promise((resolve) => server.close(resolve)); }
