@@ -77,6 +77,14 @@ La base exige que el objeto exista y coincida en propietario, tamaño y MIME; no
 ni borrado de metadatos ni borrado de objetos ya referenciados. La limpieza de archivos huérfanos
 usa exclusivamente la API de Storage. Pruebas: `tests/calendar-reports-database.sql` (ROLLBACK).
 
+Corrección de carga: `20261223123000_fix_report_storage_rls.sql` califica `objects.name` en
+la política INSERT de Storage. La referencia anterior `name` se resolvía como `equipments.name`
+dentro de la subconsulta y rechazaba incluso a administradores. No se deshabilita RLS ni se hace
+público el bucket. `tests/report-storage-rls.sql` reproduce el INSERT como rol authenticated
+(no como propietario de la base), verifica administrador/editor, consulta, usuario inactivo
+y equipo inexistente, y termina en ROLLBACK. La corrección es inmediata en Supabase y no
+requiere reconstruir el frontend.
+
 ### Política Histórica HG-RISK-2
 
 Las cuatro disciplinas tienen matrices independientes (`HG-MATRIX-1`), con preguntas adaptadas
